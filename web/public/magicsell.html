@@ -551,7 +551,7 @@ table{border-collapse:separate;border-spacing:0}
       <section id="view-collect">
         <div class="page-head">
           <h1>주문수집</h1>
-          <p>계정을 선택한 뒤 수집일자 기간의 주문을 마켓에서 가져옵니다.</p>
+          <p>계정을 선택한 뒤 수집일자 기간의 주문을 마켓에서 가져옵니다. 수집일자는 오늘 날짜로 자동 설정되며, 자정이 지나면 새 날짜 기준으로 갱신됩니다.</p>
         </div>
 
         <div class="card card-pad">
@@ -798,13 +798,32 @@ table{border-collapse:separate;border-spacing:0}
   /* ---------------- helpers ---------------- */
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
-  var TODAY = '2026-11-30';
   var pad = function (n) { return String(n).padStart(2, '0'); };
   var fmt = function (n) { return (n || 0).toLocaleString('ko-KR'); };
   var man = function (n) { return n ? Math.round(n / 10000).toLocaleString('ko-KR') + '만' : '0'; };
-  var rnd = function (a, b) { return Math.floor(Math.random() * (b - a + 1)) + a; };
-  var pick = function (a) { return a[Math.floor(Math.random() * a.length)]; };
   var dstr = function (d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+
+  // 오늘 날짜는 항상 실제 시스템 날짜 기준
+  var TODAY = dstr(new Date());
+  var SEED_KEY = TODAY;
+
+  // 날짜를 시드로 쓰는 결정적 난수 → 같은 날은 항상 같은 값, 날짜가 바뀌면 새 값
+  function hashStr(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  var dayRnd = mulberry32(hashStr(SEED_KEY));
+  var rnd = function (a, b) { return Math.floor(dayRnd() * (b - a + 1)) + a; };
+  var pick = function (a) { return a[Math.floor(dayRnd() * a.length)]; };
   var parse = function (s) { var p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
   var add = function (d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; };
   var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); };
@@ -819,14 +838,17 @@ table{border-collapse:separate;border-spacing:0}
     { id: 'qaz5835', name: '김영빈', stores: [['스스', '칠팔일마켓']] },
     { id: 'haneul0912', name: '박하늘', stores: [['스스', '하늘상회']] },
     { id: 'mujin2024', name: '정무진', stores: [['스스', '무진스토어']] }
-  ].map(function (a) {
-    a.sourcing = rnd(0, 280);
-    a.upS = rnd(9000, 9990);
-    a.upC = 0;
-    a.sCount = a.stores.filter(function (s) { return s[0] === '스스'; }).length;
-    a.cCount = a.stores.filter(function (s) { return s[0] === '쿠팡'; }).length;
-    return a;
-  });
+  ];
+  function refreshAccountMeta() {
+    ACCOUNTS.forEach(function (a) {
+      a.sourcing = rnd(0, 280);
+      a.upS = rnd(9000, 9990);
+      a.upC = 0;
+      a.sCount = a.stores.filter(function (s) { return s[0] === '스스'; }).length;
+      a.cCount = a.stores.filter(function (s) { return s[0] === '쿠팡'; }).length;
+    });
+  }
+  refreshAccountMeta();
 
   var PRODUCTS = [
     { n: '거치대 지휘봉 다이 보관대 행거 단검 스틱 스탠드 정리대 랙 목검 홀더 홀대 수납', o: ['색상: 원목 소형 2단 U29', '색상: 원목 대형 3단 U31'] },
@@ -1135,9 +1157,9 @@ table{border-collapse:separate;border-spacing:0}
     var w = new Array(n);
     var hc = Math.min(n, Math.max(1, Math.round(n * 0.04)));
     idx.forEach(function (i2, rank) {
-      if (highs.indexOf(i2) > -1) w[i2] = 90 + Math.random() * 45;
-      else if (rank < hc && highs.indexOf(i2) < 0) w[i2] = 45 + Math.random() * 25;
-      else w[i2] = 0.35 + Math.random() * 0.45;
+      if (highs.indexOf(i2) > -1) w[i2] = 90 + dayRnd() * 45;
+      else if (rank < hc && highs.indexOf(i2) < 0) w[i2] = 45 + dayRnd() * 25;
+      else w[i2] = 0.35 + dayRnd() * 0.45;
     });
 
     var share = new Array(n);
@@ -1302,7 +1324,11 @@ table{border-collapse:separate;border-spacing:0}
     var P = state.pc;
     if (!P || P.committed) return;
     P.committed = true;
-    state.orders = state.orders.concat(P.orders);
+    var s = state.range.start, e = state.range.end;
+    state.orders = state.orders.filter(function (o) {
+      var d = o.dt.slice(0, 10);
+      return !(d >= s && d <= e);
+    }).concat(P.orders);
     state.dash = { start: state.range.start, end: state.range.end };
     state.preset = matchPreset(state.dash);
     syncPreset();
@@ -1571,6 +1597,30 @@ table{border-collapse:separate;border-spacing:0}
     renderAccounts();
     showView('collect');
   }
+  function resetToToday(prev) {
+    TODAY = dstr(new Date());
+    SEED_KEY = TODAY;
+    dayRnd = mulberry32(hashStr(SEED_KEY));
+    state.orders = [];
+    state.range = { start: TODAY, end: TODAY };
+    state.dash = { start: TODAY, end: TODAY };
+    state.preset = 'today';
+    state.selected.clear();
+    refreshAccountMeta();
+    renderFields();
+    syncPreset();
+    renderAccounts();
+    renderDash();
+    toast(prev + ' → ' + TODAY + ' 기준으로 갱신되었습니다. 주문을 다시 수집해 주세요.', 'ok');
+  }
+  function checkDayChange() {
+    var t = dstr(new Date());
+    if (t !== TODAY) resetToToday(TODAY);
+  }
+  setInterval(checkDayChange, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkDayChange(); });
+  window.addEventListener('focus', checkDayChange);
+
   renderFields();
   renderDash();
   if (qs.get('preview') === 'calendar') {
