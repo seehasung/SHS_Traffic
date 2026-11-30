@@ -1,7 +1,7 @@
 import { Box, Container, HStack, Heading, Spacer, Text, Button, Tag, Menu, MenuButton, MenuList, MenuItem } from '@chakra-ui/react';
 import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import type { PropsWithChildren } from 'react';
-import { FiChevronDown } from 'react-icons/fi';
+import { FiChevronDown, FiExternalLink } from 'react-icons/fi';
 import { api } from '@/api';
 
 interface Props extends PropsWithChildren {
@@ -91,6 +91,17 @@ export default function Layout({ children, email, connected, status, isAdmin, on
                   { path: '/crank-check', label: 'C랭크 순위' },
                 ])}
                 {isAdmin && tab('/worker-logs', '로그')}
+                <Button
+                  as="a"
+                  href="/magicsell.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  size="sm"
+                  variant="ghost"
+                  rightIcon={<FiExternalLink />}
+                >
+                  매직셀
+                </Button>
               </HStack>
             </Box>
             <Spacer />
