@@ -17,7 +17,12 @@ interface VpnConnectParams {
 class VpnService {
   currentIp = '';
 
-  // 조회가 길어지면 IP 변경 재시도 주기가 통째로 밀리므로 전체 시한을 둔다
+  // 조회가 길어지면 IP 변경 재시도 주기가 통째로 밀리므로 전체 시한을 둔다.
+  //
+  // 실패해도 던지지 않고 빈 문자열을 돌려준다. 이 방식의 아이피 변경 프로그램은
+  // 회선의 IP 자체를 갈아치우기 때문에 변경 도중 인터넷이 몇 초간 실제로 끊긴다.
+  // 여기서 예외를 던지면 아래 재시도 루프를 빠져나가 버려서, 몇 초 뒤면 돌아올
+  // 회선 때문에 사이클 전체가 중단된다.
   private getIp = async (): Promise<string> => {
     let deadline: NodeJS.Timeout | undefined;
     try {
@@ -27,6 +32,9 @@ class VpnService {
           deadline = setTimeout(() => reject(new Error('PUBLIC IP LOOKUP TIMEOUT')), 7000);
         }),
       ]);
+    } catch (e: any) {
+      crawlerUtil.log(`[VPN] 공인 IP 조회 실패: ${e?.message || e}`);
+      return '';
     } finally {
       if (deadline) clearTimeout(deadline);
     }
@@ -394,10 +402,20 @@ class VpnService {
       }
     }
 
+    let lookupFailCount = 0;
+
     for (let i = 0; i < MAX_TRY; i++) {
       crawlerUtil.log('아이피를 변경중입니다.');
 
       const prevIp = await this.getIp();
+      if (isEmpty(prevIp)) {
+        lookupFailCount++;
+        crawlerUtil.log(
+          `현재 IP를 읽지 못했습니다. 인터넷이 돌아올 때까지 기다렸다 다시 시도하겠습니다. (${i + 1}/${MAX_TRY})`,
+        );
+        await crawlerUtil.delay(Math.min(3000 + i * 1000, 8000));
+        continue;
+      }
       crawlerUtil.log(`[디버그] 변경 전 IP: ${prevIp}`);
 
       // 1~2회차는 nut-js, 3회차부터는 Windows 네이티브 SendKeys 도 함께 시도한다.
@@ -440,9 +458,17 @@ class VpnService {
       if (i % 3 === 2) await focusVpnWindow();
     }
 
-    crawlerUtil.log(
-      '아이피 변경에 실패했습니다. 아이피 변경 프로그램의 핫키 설정과 IP목록의 선택이 잘 되어있는지 확인해주세요. 핫키는 Alt + P로 설정해주세요.',
-    );
+    // 한 번도 IP 를 읽지 못했다면 핫키가 아니라 회선 쪽 문제다. 엉뚱한 곳을
+    // 보게 만들지 않도록 원인에 맞는 안내를 내보낸다.
+    if (lookupFailCount >= MAX_TRY) {
+      crawlerUtil.log(
+        '현재 IP를 끝까지 읽지 못했습니다. 인터넷 연결이 불안정한지 확인해주세요. (유선 연결을 권장합니다)',
+      );
+    } else {
+      crawlerUtil.log(
+        '아이피 변경에 실패했습니다. 아이피 변경 프로그램의 핫키 설정과 IP목록의 선택이 잘 되어있는지 확인해주세요. 핫키는 Alt + P로 설정해주세요.',
+      );
+    }
     throw new Error('IP CHANGE FAIL');
   }
 }
