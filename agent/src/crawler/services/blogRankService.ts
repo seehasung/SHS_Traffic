@@ -108,7 +108,7 @@ class BlogRankService {
       crawlerUtil.log('홈으로 이동하는 로고버튼을 찾겠습니다.');
       await (targetPage as any).waitForSelector('a[href="/"]', { timeout: 5000 });
       const homeHandle = await (targetPage as any).$('a[href="/"]');
-      await crawlerUtil.clickByElemHandle(targetPage as any, homeHandle);
+      await crawlerUtil.clickByElemHandleWithRetry(targetPage as any, homeHandle);
       crawlerUtil.log('로고버튼 클릭 후 대기하겠습니다.');
       await crawlerUtil.waitRandom(targetPage as any, 8, 15);
     } catch {
@@ -193,7 +193,7 @@ class BlogRankService {
       crawlerUtil.log('7. 홈으로 이동하는 로고버튼을 찾겠습니다.');
       await (targetPage as any).waitForSelector('a[href="/"]', { timeout: 5000 });
       const homeHandle = await (targetPage as any).$('a[href="/"]');
-      await crawlerUtil.clickByElemHandle(targetPage as any, homeHandle);
+      await crawlerUtil.clickByElemHandleWithRetry(targetPage as any, homeHandle);
       crawlerUtil.log('8. 로고버튼 클릭 후 대기하겠습니다.');
       await crawlerUtil.waitRandom(targetPage as any, 8, 15);
     } catch {

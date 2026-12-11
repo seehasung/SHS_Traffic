@@ -200,6 +200,10 @@ class CrawlerUtil {
         args: compact([
           '--window-size=980,1020',
           '--enable-popup-blocking',
+          // 웹사이트가 자동화 여부를 확인하는 값(navigator.webdriver)을 모든 탭에서 일반 크롬과 같게 만든다.
+          // 페이지에 스크립트를 심어 값을 덮어쓰는 방식은 처음 탭에만 적용되고(클릭으로 열린 쇼핑·상품 탭은 그대로 노출),
+          // 덮어쓴 값 자체가 일반 크롬과 달라 오히려 흔적이 되므로 쓰지 않는다.
+          '--disable-blink-features=AutomationControlled',
           '--no-first-run',
           '--no-default-browser-check',
           // 앱이 관리자 권한이면 크롬이 일반 권한으로 스스로 재시작해 puppeteer 연결이 끊긴다
@@ -217,18 +221,6 @@ class CrawlerUtil {
       // (예: page.waitForSelector, page.click, page.type 등이 30초 안에 끝나야 함)
       page.setDefaultTimeout(30000);
       page.setDefaultNavigationTimeout(60000);
-
-      await page.evaluateOnNewDocument(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => false });
-        (window as any).chrome = { runtime: {} };
-        Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-        Object.defineProperty(navigator, 'languages', { get: () => ['ko-KR', 'ko', 'en-US', 'en'] });
-        const originalQuery = window.navigator.permissions.query.bind(window.navigator.permissions);
-        (window.navigator.permissions as any).query = (parameters: any) =>
-          parameters.name === 'notifications'
-            ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
-            : originalQuery(parameters);
-      });
 
       return { browser, page };
     } catch (e: any) {
@@ -286,10 +278,27 @@ class CrawlerUtil {
           if (direction === 'up') window.scrollBy(0, diff * -1);
           else window.scrollBy(0, diff);
         }, { diff, direction });
-        const delay = speed === 'fast' ? 200 : speed === 'normal' ? 400 : 800;
+        const delay = speed === 'fast' ? 400 : speed === 'normal' ? 800 : 1500;
         await this.delay(delay);
       }
     } catch (e) {
+      this.log('스크롤 중 문제가 발생했습니다.');
+    }
+  }
+
+  /** 페이지가 아니라 특정 요소 안쪽을 diff 만큼 count 번 스크롤한다. */
+  async scrollBySelector(page: Page, selector: string, delay = 500, diff = 700, count = 10) {
+    try {
+      await page.waitForSelector(selector);
+      this.log(`페이지 스크롤을 시작하겠습니다. "${diff}px씩 x ${count}번"`);
+      for (let i = 0; i < count; i++) {
+        await page.$eval(selector, (elem: any, d: number) => {
+          elem.scrollBy(0, d);
+        }, diff);
+        await this.delay(delay);
+      }
+    } catch (e) {
+      console.error(e);
       this.log('스크롤 중 문제가 발생했습니다.');
     }
   }
@@ -304,7 +313,7 @@ class CrawlerUtil {
     return page.$$(selector);
   }
 
-  async autoScroll(page: Page, selector = '', delay = 300, distance = 700, maxScrollHeight = Number.MAX_SAFE_INTEGER) {
+  async autoScroll(page: Page, selector = '', delay = 500, distance = 700, maxScrollHeight = Number.MAX_SAFE_INTEGER) {
     try {
       if (selector) await page.waitForSelector(selector);
       await this.wait(page, 1);
@@ -335,7 +344,7 @@ class CrawlerUtil {
     }
   }
 
-  async scrollRandom(page: Page, totalDiff = 1400, totalCount = 4, minWaitTime = 2, maxWaitTime = 3) {
+  async scrollRandom(page: Page, totalDiff = 1400, totalCount = 4, minWaitTime = 3, maxWaitTime = 5) {
     await this.scrollTo(page, 'bottom');
     await this.scrollBy(page, 'normal', totalDiff / 2, 1, 'up');
     await this.wait(page, 1);
@@ -350,14 +359,16 @@ class CrawlerUtil {
 
   async goto(page: Page, url: string) {
     this.log(`"${url}"로 이동`);
-    await page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 });
+    await page.goto(url, { waitUntil: 'networkidle2', timeout: 60 * 1000 * 5 });
     await this.waitTillHTMLRendered(page, 3000);
   }
 
   async goBack(page: Page) {
     try {
-      await page.goBack({ waitUntil: 'networkidle2', timeout: 60000 });
+      this.log('뒤로가기 시작');
+      await page.goBack({ waitUntil: 'networkidle2', timeout: 60 * 1000 * 5 });
       await this.wait(page, 1);
+      this.log('뒤로가기 완료');
     } catch (e) {
       this.log('뒤로가기 에러 발생: ' + e);
     }
@@ -369,7 +380,30 @@ class CrawlerUtil {
     return matches[0];
   }
 
+  /**
+   * 링크를 눌러 같은 탭(또는 새 탭)으로 이동한다.
+   * 클릭과 이동 완료 대기를 한 번만 시도하고, 실패하면 새로고침한 뒤 그대로 진행한다.
+   * 요소가 없으면(null) 예외가 나며 호출부가 처리한다.
+   */
   async clickByElemHandle(page: Page, elemHandle: ElementHandle<Element> | null, newTab = false) {
+    const handle = elemHandle as ElementHandle<Element>;
+    if (newTab) {
+      await handle.evaluate((elem: any) => elem?.setAttribute('target', '_blank'));
+    } else {
+      await handle.evaluate((elem: any) => elem?.setAttribute('target', '_self'));
+    }
+    try {
+      await Promise.all([handle?.click(), page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 })]);
+      await this.wait(page, 1);
+    } catch (e) {
+      this.log('링크를 클릭하여 페이지를 여는데 실패했습니다.: ' + e);
+      this.log('새로고침하고 계속 진행하겠습니다.');
+      await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 });
+    }
+  }
+
+  /** 블로그·카페 모드 전용: 일반 클릭이 실패하면 JS 클릭으로 한 번 더 시도한다. */
+  async clickByElemHandleWithRetry(page: Page, elemHandle: ElementHandle<Element> | null, newTab = false) {
     if (!elemHandle) return;
     if (newTab) {
       await elemHandle.evaluate((elem: any) => elem?.setAttribute('target', '_blank'));
@@ -487,7 +521,23 @@ class CrawlerUtil {
     }
   }
 
-  async waitTillHTMLRendered(page: Page, timeout = 15000) {
+  /**
+   * 얼럿창이 뜨는 버튼을 클릭하고 얼럿이 뜨면 확인 버튼을 누른다. 얼럿이 뜰 때까지 끝나지 않는다.
+   * 같은 얼럿을 다른 처리기가 먼저 닫았으면 확인이 실패하는데, 그 경우에도 얼럿은 이미 닫혔으므로 끝난 것으로 본다.
+   */
+  async clickDialogOpenAndWaitAccepted(page: Page, selector: string) {
+    return Promise.all([
+      new Promise((resolve) => {
+        page.on('dialog', async (dialog) => {
+          await dialog.accept().catch(() => {});
+          resolve(null);
+        });
+      }),
+      page.click(selector),
+    ]);
+  }
+
+  async waitTillHTMLRendered(page: Page, timeout = 30000) {
     const checkDurationMsecs = 1000;
     const maxChecks = timeout / checkDurationMsecs;
     let lastHTMLSize = 0;
@@ -498,6 +548,8 @@ class CrawlerUtil {
       while (checkCounts++ <= maxChecks) {
         const html = await page.content();
         const currentHTMLSize = html.length;
+        // body 가 아직 없으면 여기서 예외가 나고 대기를 끝낸다
+        await page.evaluate(() => document.body.innerHTML.length);
         if (lastHTMLSize !== 0 && currentHTMLSize === lastHTMLSize) countStableSizeIterations++;
         else countStableSizeIterations = 0;
         if (countStableSizeIterations >= minStableSizeIterations) break;

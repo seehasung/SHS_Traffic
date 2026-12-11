@@ -383,7 +383,7 @@ function SettingsForm({ mode, isAdmin }: { mode: SettingsMode; isAdmin: boolean 
               </Field>
               <Field label="+스토어 최대 스크롤 횟수">
                 <HStack>
-                  <NumberInput size="sm" w="100px" value={s.plusMaxScroll ?? 20} min={1} max={200} onChange={(_, v) => set('plusMaxScroll', v || 20)}>
+                  <NumberInput size="sm" w="100px" value={s.plusMaxScroll ?? 100} min={1} max={200} onChange={(_, v) => set('plusMaxScroll', v || 100)}>
                     <NumberInputField />
                   </NumberInput>
                   <Text fontSize="sm" color="gray.500">회</Text>

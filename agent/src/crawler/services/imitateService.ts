@@ -18,6 +18,46 @@ class ImitateService {
     }
   }
 
+  /**
+   * 모바일 메인(m.naver.com)에서 검색한다.
+   * 순서는 "검색창에 입력 → 검색 버튼(.sch_btn_search) 클릭" 이다.
+   * 다만 지금 m.naver.com 은 가짜 검색창을 눌러야 실제 입력창이 열리고 검색 버튼 클래스도 바뀌어 있어,
+   * 그 두 곳만 현재 화면에 맞춘 보정을 둔다(입력창이 이미 보이고 버튼이 있으면 보정은 타지 않는다).
+   */
+  async searchOnMobileMain(page: Page, keyword: string, typeDelay: number) {
+    await this._removeLayer({ page });
+    await page.waitForSelector('header #query');
+
+    const isInputVisible = await page
+      .$eval('header #query', (el: any) => {
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+      })
+      .catch(() => false);
+    if (!isInputVisible) {
+      const fakeSearchInput = await page.$('#MM_SEARCH_FAKE');
+      if (fakeSearchInput) {
+        await fakeSearchInput.click();
+        await page.waitForSelector('header #query', { visible: true }).catch(() => {});
+      }
+    }
+
+    await page.type('header #query', keyword, { delay: typeDelay });
+
+    const searchBtn = await page.waitForSelector('.sch_btn_search', { timeout: 3000 }).catch(() => null);
+    if (searchBtn) {
+      await crawlerUtil.clickByElemHandle(page, searchBtn);
+      return;
+    }
+
+    await Promise.all([
+      page.keyboard.press('Enter'),
+      page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 }),
+    ]).catch(() => {});
+    await crawlerUtil.wait(page, 1);
+  }
+
   async goToShoppingPageIfNotShoppingPage({ page, isMobile, keyword }: { page: Page; isMobile: boolean; keyword: string }) {
     const isCurrentShoppingPage = page?.url()?.includes('search.shopping.naver.com');
     if (!isCurrentShoppingPage) {
@@ -46,24 +86,14 @@ class ImitateService {
         crawlerUtil.log(`"${randomWord}"를 검색하겠습니다.`);
 
         if (isMobile) {
-          await this._removeLayer({ page });
-          const fakeSearchInput = await page.$('#MM_SEARCH_FAKE');
-          if (fakeSearchInput) await fakeSearchInput.click();
-          await page.waitForSelector('header #query', { visible: true }).catch(() => {});
-          await page.type('header #query', randomWord, { delay: 100 });
-          await crawlerUtil.delay(500);
-          await page.keyboard.press('Enter');
-          await crawlerUtil.waitTillHTMLRendered(page);
+          await this.searchOnMobileMain(page, randomWord, 300);
         } else {
           await page.waitForSelector('#query');
-          await page.type('#query', randomWord, { delay: 100 });
+          await page.type('#query', randomWord, { delay: 300 });
           await page.keyboard.press('Enter');
         }
 
         await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
-        await crawlerUtil.wait(page, 1);
-        await crawlerUtil.autoScroll(page);
-        await crawlerUtil.waitRandom(page, 1, 2);
         if (isGoBack) await crawlerUtil.goBack(page);
       }
     } catch (e) {
@@ -131,21 +161,23 @@ class ImitateService {
       }
       if (isMobile) await this._removeLayer({ page });
 
-      const selector = isMobile
-        ? '.chm_menu li a'
-        : 'a.link_service[target*=blank]:not(:has(.ico_ad))';
+      let selector = isMobile ? 'a.shs_link.ITEM' : 'a.link_service[target*=blank]:not(:has(.ico_ad))';
+      // 지금 m.naver.com 에는 'a.shs_link.ITEM' 이 없다. 없을 때만 현재 화면의 메뉴 링크를 쓴다.
+      if (isMobile && !(await page.$(selector))) selector = '.chm_menu li a';
 
-      await page.waitForSelector(selector, { visible: true });
+      await page.waitForSelector(selector);
       const menuElements = await page.$$(selector);
-      const filteredMenus = await Promise.all(
-        menuElements.map(async (el) => {
-          const href = await page.evaluate((e: any) => e.getAttribute('href'), el);
-          if (href && !href.includes('map.naver') && !href.includes('veta.naver') && !href.includes('chzzk') && !href.includes('comic') && !href.includes('book')) return el;
-          return null;
-        }),
-      );
-      const validMenus = filteredMenus.filter(Boolean) as ElementHandle<Element>[];
-      const randomMenu = sample(validMenus);
+      let randomMenu: ElementHandle<Element> | undefined = sample(menuElements);
+      let randomMenuLink = '';
+      // 지도·치지직·웹툰·책 메뉴는 다시 뽑는다
+      while (randomMenu) {
+        randomMenuLink = (await randomMenu.evaluate((element: any) => element.getAttribute('href'))) as string;
+        if (randomMenuLink.includes('map.naver') || randomMenuLink.includes('chzzk') || randomMenuLink.includes('comic') || randomMenuLink.includes('book')) {
+          randomMenu = sample(menuElements);
+        } else {
+          break;
+        }
+      }
       if (!randomMenu) return crawlerUtil.log('네이버 메인에서 임의의 메뉴를 추출하지 못했습니다.');
 
       const randomMenuName = await randomMenu.evaluate((node: any) => node.innerText);
@@ -161,8 +193,8 @@ class ImitateService {
     minWaitTimeBeforeScroll?: number; maxWaitTimeBeforeScroll?: number;
     minWaitTimeAfterScroll?: number; maxWaitTimeAfterScroll?: number;
   }) {
-    const { page, setting, minWaitTimeBeforeScroll = 1, maxWaitTimeBeforeScroll = 2,
-      minWaitTimeAfterScroll = 2, maxWaitTimeAfterScroll = 4 } = params;
+    const { page, setting, minWaitTimeBeforeScroll = 1, maxWaitTimeBeforeScroll = 3,
+      minWaitTimeAfterScroll = 4, maxWaitTimeAfterScroll = 8 } = params;
     try {
       crawlerUtil.log('\n[랜덤 카테고리 클릭 후 스크롤]\n');
       await this._randomClickMenu(page, setting);
@@ -221,14 +253,10 @@ class ImitateService {
       await crawlerUtil.goto(page, url);
 
       const pageUrl = page.url();
-      await crawlerUtil.waitTillHTMLRendered(page, 5000);
+      const selector = pageUrl?.includes('m.news.naver.com') ? '.r_news_drw' : '._cds_link';
 
-      const isSectionPage = pageUrl?.includes('news.naver.com/section');
-      const selector = isSectionPage ? '.sa_text_strong' : '.cnf_news_item';
-
-      await page.waitForSelector(selector).catch(() => {});
-      const newsElements = await page.$$(selector);
-      const randomNews = sample(newsElements?.slice(0, 3));
+      await page.waitForSelector(selector);
+      const randomNews = sample((await page.$$(selector))?.slice(0, 3));
 
       if (!randomNews) return crawlerUtil.log('랜덤 뉴스를 가져오는데 실패했습니다.');
       const randomNewsTitle = await page.evaluate((news: any) => news.innerText, randomNews);
@@ -243,15 +271,23 @@ class ImitateService {
         await crawlerUtil.goBack(page);
         await crawlerUtil.goBack(page);
         return;
-      } else if (isMobile) {
-        await crawlerUtil.clickByElemHandle(page, randomNews, false);
+      }
+      if (isMobile) {
+        // 모바일은 뉴스를 새 탭으로 열어 읽고, 닫은 뒤 원래 탭에서 한 번 뒤로 간다
+        const newsDetailPage = await crawlerUtil.getNewPageByClick({ browser, page, linkElement: randomNews });
+        if (!newsDetailPage) {
+          crawlerUtil.log('[랜덤뉴스클릭] 뉴스 상세페이지 열기 실패');
+          return;
+        }
+        await crawlerUtil.waitTillHTMLRendered(newsDetailPage, 3000);
+        await crawlerUtil.waitForSelector(newsDetailPage, '.newsct_body');
+        await crawlerUtil.delay(2000);
         crawlerUtil.log(`클릭 된 랜덤 뉴스 타이틀 "${randomNewsTitle}"`);
-        await crawlerUtil.waitTillHTMLRendered(page, 3000);
-        await crawlerUtil.waitForSelector(page, '.newsct_body');
-        await crawlerUtil.delay(1000);
-        if ((minWaitTimeBefore as number) > 0 || (maxWaitTimeBefore as number) > 0) await crawlerUtil.waitRandom(page, minWaitTimeBefore as number, maxWaitTimeBefore as number);
-        await crawlerUtil.autoScroll(page);
-        if (minWaitTimeAfter > 0 || maxWaitTimeAfter > 0) await crawlerUtil.waitRandom(page, minWaitTimeAfter, maxWaitTimeAfter);
+        if ((minWaitTimeBefore as number) > 0 || (maxWaitTimeBefore as number) > 0) await crawlerUtil.waitRandom(newsDetailPage, minWaitTimeBefore as number, maxWaitTimeBefore as number);
+        await crawlerUtil.autoScroll(newsDetailPage);
+        if (minWaitTimeAfter > 0 || maxWaitTimeAfter > 0) await crawlerUtil.waitRandom(newsDetailPage, minWaitTimeAfter, maxWaitTimeAfter);
+        await newsDetailPage.close();
+        await page.bringToFront();
         await crawlerUtil.goBack(page);
         return;
       }

@@ -34,7 +34,7 @@ class BlogService {
   private async _clickViewMore(page: Page) {
     const elem = await page.$('a[href*="nso=&page=2"]');
     if (!elem) return crawlerUtil.log('사이트 더보기 클릭 실패');
-    await crawlerUtil.clickByElemHandle(page, elem);
+    await crawlerUtil.clickByElemHandleWithRetry(page, elem);
   }
 
   private async _findPost({
@@ -155,7 +155,7 @@ class BlogService {
           failed: { pagesScanned, reason: `${pagesScanned}페이지에서 다음 페이지 없음` },
         };
       }
-      await crawlerUtil.clickByElemHandle(page, nextBtn);
+      await crawlerUtil.clickByElemHandleWithRetry(page, nextBtn);
     }
 
     crawlerUtil.log(`${MAX_PAGES}페이지까지 포스트를 찾지 못했습니다. 다음 키워드로 넘어갑니다.`);

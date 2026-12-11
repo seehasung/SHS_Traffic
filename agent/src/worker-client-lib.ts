@@ -421,6 +421,7 @@ export class WorkerClient extends EventEmitter {
             settings: this.settings,
             knowledges: this.knowledges,
             naverAccounts: this.naverAccounts,
+            progressCount: this.progressCount,
             logFn: (message: string) => {
               noteActivity();
               this.currentTask = message.slice(0, 80);
