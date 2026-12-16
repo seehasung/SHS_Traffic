@@ -66,6 +66,8 @@ export interface RankReportInfo {
   pageNumber: number;
   rankPosition: number;
   found?: boolean;
+  /** 키워드의 작업 모드. 블로그 기록은 쇼핑 기록과 다른 메시지로 서버에 보낸다. */
+  mode?: 'shopping' | 'blog';
 }
 
 export interface CRankReportInfo {
@@ -472,6 +474,7 @@ class CrawlerController {
         pageNumber: 0,
         rankPosition: 0,
         found: false,
+        mode: knowledge.mode === 'blog' ? 'blog' : 'shopping',
       });
     } catch (e) {
       console.error('[crawler] onRankFound(순위밖) 콜백 오류:', e);
@@ -488,6 +491,7 @@ class CrawlerController {
         groupName: knowledge.groupName,
         pageNumber: rankInfo.pageNumber,
         rankPosition: rankInfo.rankPosition,
+        mode: knowledge.mode === 'blog' ? 'blog' : 'shopping',
       });
     } catch (e) {
       console.error('[crawler] onRankFound 콜백 오류:', e);
@@ -626,19 +630,8 @@ class CrawlerController {
     const result = await blogService.findBlog(this.browser, this.page, settings, keyword, siteUrl);
 
     if (result.failed) {
-      try {
-        this.onFailedKeyword?.({
-          knowledgeId: knowledge.id,
-          keyword: knowledge.keyword,
-          itemName: knowledge.itemName,
-          purchaseName: knowledge.purchaseName,
-          groupName: knowledge.groupName,
-          pagesScanned: result.failed.pagesScanned,
-          reason: result.failed.reason,
-        });
-      } catch (e) {
-        console.error('[crawler] onFailedKeyword 콜백 오류:', e);
-      }
+      // 실패 키워드 목록 + "못 찾음" 기록(순위 추적 리포트의 미발견 표시)에 함께 남긴다.
+      this._reportNotFound(knowledge, result.failed);
       return false;
     }
 
@@ -647,6 +640,9 @@ class CrawlerController {
       crawlerUtil.log(`키워드: "${keyword}", 사이트: "${siteUrl}"에 해당하는 포스트를 찾지 못했습니다.`);
       return false;
     }
+
+    // 글을 찾아 열었으면 순위를 서버에 알린다. 이 기록 1건이 클릭 1회로 집계된다(쇼핑과 같은 방식).
+    if (result.rankInfo) this._reportRank(knowledge, result.rankInfo);
 
     if (shouldStop()) throw new Error('CANCELLED');
 

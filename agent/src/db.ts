@@ -266,4 +266,37 @@ function migrate(db: Database.Database) {
 
     db.prepare(`UPDATE schema_version SET version = 12`).run();
   }
+
+  const current13 = (db.prepare(`SELECT version FROM schema_version`).get() as { version: number }).version;
+  if (current13 < 13) {
+    // 순위 추적 리포트: 기록마다 "어느 워커가 했는지"를 남기고, 날짜 범위 조회를 빠르게 한다.
+    const addColumn = (table: string, column: string) => {
+      const cols = db.pragma(`table_info(${table})`) as { name: string }[];
+      if (!cols.some((c) => c.name === column)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT DEFAULT NULL;`);
+      }
+    };
+    addColumn('rank_checks', 'worker_id');
+    addColumn('rank_checks', 'worker_name');
+    // rank_checks.mode: 'shopping' 또는 'blog'. 비어 있으면 쇼핑(이전 기록은 모두 쇼핑이다).
+    addColumn('rank_checks', 'mode');
+    addColumn('crank_checks', 'worker_id');
+    addColumn('crank_checks', 'worker_name');
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_rank_checks_checked_at ON rank_checks(checked_at);
+      CREATE INDEX IF NOT EXISTS idx_crank_checks_checked_at ON crank_checks(checked_at);
+
+      CREATE TABLE IF NOT EXISTS report_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        period_key TEXT NOT NULL,
+        trigger_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_report_runs_period ON report_runs(kind, period_key);
+    `);
+    db.prepare(`UPDATE schema_version SET version = 13`).run();
+  }
 }

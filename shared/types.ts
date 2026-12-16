@@ -284,6 +284,9 @@ export interface CRankCheck {
   rankPosition: number | null;
   found: boolean;
   checkedAt: number;
+  /** 이 기록을 보낸 워커. 워커 기록 기능이 생기기 전의 기록에는 없다. */
+  workerId?: string;
+  workerName?: string;
 }
 
 /** 순위 조회 결과 */
@@ -300,6 +303,47 @@ export interface RankCheck {
   /** 발견 여부 */
   found: boolean;
   checkedAt: number;
+  /** 이 기록을 보낸 워커. 워커 기록 기능이 생기기 전의 기록에는 없다. */
+  workerId?: string;
+  workerName?: string;
+  /** 기록을 보낸 워커의 작업 모드. 없으면 쇼핑으로 본다. */
+  mode?: 'shopping' | 'blog';
+}
+
+// ──────────────── 순위 추적 리포트 ────────────────
+
+/** 리포트 구분. 쇼핑·블로그·C랭크를 각각 따로 보낸다. */
+export type ReportMode = 'shopping' | 'blog' | 'crank';
+
+/** 대시보드에 보여 주는 리포트 설정. 봇 토큰은 서버 밖으로 내보내지 않는다. */
+export interface ReportConfigView {
+  enabled: boolean;
+  hasToken: boolean;
+  botUsername: string;
+  chatId: string;
+  chatName: string;
+  /** 일일 리포트 발송 시각(한국 시간), 예: "09:00" */
+  dailySendTime: string;
+  /** 다음 자동 발송 예정, 예: "12/17(목) 09:00". 꺼져 있으면 null. */
+  nextAutoSend: string | null;
+}
+
+/** 리포트 발송 기록 한 줄. */
+export interface ReportRun {
+  id: number;
+  kind: 'daily' | 'weekly';
+  /** 리포트 대상 날짜(한국 날짜, YYYY-MM-DD) */
+  periodKey: string;
+  trigger: 'auto' | 'manual';
+  status: 'sent' | 'failed';
+  detail: string;
+  createdAt: number;
+}
+
+/** 리포트 미리보기. messages 는 텔레그램으로 나갈 글 그대로(굵게 표시는 <b> 태그)다. */
+export interface ReportPreview {
+  dateKey: string;
+  sections: { mode: ReportMode; label: string; hasActivity: boolean; messages: string[] }[];
 }
 
 /** 서버 → 워커 WebSocket 메시지. */

@@ -21,7 +21,10 @@ import {
   verifyWorkerLogin,
 } from './auth';
 import type { SessionPayload } from './auth';
-import { keywordGroupsRepo, knowledgesRepo, naverAccountsRepo, settingsRepo, logsRepo, workersRepo, productsRepo, workerLogsRepo, failedKeywordsRepo, rankChecksRepo, cafeEntriesRepo, crankGroupsRepo, crankKnowledgesRepo, crankChecksRepo, cleanupDatabase } from './repos';
+import { keywordGroupsRepo, knowledgesRepo, naverAccountsRepo, settingsRepo, logsRepo, workersRepo, productsRepo, workerLogsRepo, failedKeywordsRepo, rankChecksRepo, cafeEntriesRepo, crankGroupsRepo, crankKnowledgesRepo, crankChecksRepo, reportConfigRepo, reportRunsRepo, cleanupDatabase } from './repos';
+import { buildDailyPreview, reportConfigView, sendDailyReport, startReportScheduler, yesterdayKey } from './report/service';
+import { findRecentChat, getBotUsername, looksLikeBotToken, sendHtmlMessage } from './report/telegram';
+import { isValidDateKey, kstDateKey } from './report/kst';
 import { runner } from './runner';
 import { staticWebDir } from './paths';
 
@@ -639,6 +642,99 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     res.json({ ok: true });
   });
 
+  // ──────────────── 순위 추적 리포트 (텔레그램 발송, 관리자 전용) ────────────────
+  // 봇 토큰은 저장만 하고 응답·로그에는 싣지 않는다.
+  const reportState = () => ({ config: reportConfigView(), runs: reportRunsRepo.recent(30) });
+
+  app.get(API.reportConfig, requireAdmin, (_req, res) => res.json(reportState()));
+
+  app.put(API.reportConfig, requireAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const current = reportConfigRepo.get();
+    const next = { ...current };
+    try {
+      if (body.disconnect === true) {
+        // 연결 해제: 토큰·수신 대화방을 지우고 자동 발송도 끈다.
+        Object.assign(next, { botToken: '', botUsername: '', chatId: '', chatName: '', enabled: false, enabledAt: 0 });
+      } else if (typeof body.botToken === 'string' && body.botToken.trim()) {
+        const token = body.botToken.trim();
+        if (!looksLikeBotToken(token)) return res.status(400).json({ error: '봇 토큰 형식이 아닙니다. BotFather 가 준 토큰을 그대로 붙여 넣어 주세요.' });
+        const username = await getBotUsername(token);
+        if (token !== current.botToken) {
+          // 다른 봇으로 바꾸면 수신 대화방을 다시 확인해야 한다.
+          Object.assign(next, { chatId: '', chatName: '', enabled: false, enabledAt: 0 });
+        }
+        next.botToken = token;
+        next.botUsername = username;
+      }
+      if (typeof body.enabled === 'boolean' && body.disconnect !== true) {
+        if (body.enabled && (!next.botToken || !next.chatId)) {
+          return res.status(400).json({ error: '먼저 텔레그램 연결을 마쳐 주세요.' });
+        }
+        if (body.enabled !== next.enabled) {
+          next.enabled = body.enabled;
+          next.enabledAt = body.enabled ? Date.now() : 0;
+        }
+      }
+      reportConfigRepo.save(next);
+      res.json(reportState());
+    } catch (e: any) {
+      res.status(400).json({ error: `텔레그램 확인 실패: ${e?.message ?? '알 수 없는 오류'}` });
+    }
+  });
+
+  // 봇에게 가장 최근에 말을 건 대화방을 찾아 수신처로 저장한다.
+  app.post(API.reportDetectChat, requireAdmin, async (_req, res) => {
+    const current = reportConfigRepo.get();
+    if (!current.botToken) return res.status(400).json({ error: '먼저 봇 토큰을 저장해 주세요.' });
+    try {
+      const chat = await findRecentChat(current.botToken);
+      if (!chat) {
+        return res.status(404).json({ error: '봇이 받은 메시지가 없습니다. 텔레그램에서 봇에게 아무 메시지나 보낸 뒤 다시 눌러 주세요.' });
+      }
+      await sendHtmlMessage(current.botToken, chat.id, '✅ <b>SHS Traffic 리포트</b> 수신 대화방으로 연결되었습니다.');
+      reportConfigRepo.save({ ...current, chatId: chat.id, chatName: chat.name });
+      res.json(reportState());
+    } catch (e: any) {
+      res.status(400).json({ error: `텔레그램 확인 실패: ${e?.message ?? '알 수 없는 오류'}` });
+    }
+  });
+
+  app.post(API.reportTest, requireAdmin, async (_req, res) => {
+    const current = reportConfigRepo.get();
+    if (!current.botToken || !current.chatId) return res.status(400).json({ error: '먼저 텔레그램 연결을 마쳐 주세요.' });
+    try {
+      await sendHtmlMessage(current.botToken, current.chatId, '🔔 <b>SHS Traffic 리포트</b> 테스트 메시지입니다. 이 메시지가 보이면 연결이 정상입니다.');
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(400).json({ error: `발송 실패: ${e?.message ?? '알 수 없는 오류'}` });
+    }
+  });
+
+  // 리포트 대상 날짜(한국 날짜). 비어 있으면 어제. 오늘 이후 날짜는 받지 않는다.
+  const reportDate = (value: unknown): string | null => {
+    if (value === undefined || value === null || value === '') return yesterdayKey();
+    if (!isValidDateKey(value) || value > kstDateKey(Date.now())) return null;
+    return value;
+  };
+
+  app.get(API.reportPreview, requireAdmin, (req, res) => {
+    const dateKey = reportDate(req.query.date);
+    if (!dateKey) return res.status(400).json({ error: '날짜가 올바르지 않습니다.' });
+    res.json({ preview: buildDailyPreview(dateKey) });
+  });
+
+  app.post(API.reportSend, requireAdmin, async (req, res) => {
+    const dateKey = reportDate(req.body?.date);
+    if (!dateKey) return res.status(400).json({ error: '날짜가 올바르지 않습니다.' });
+    try {
+      const run = await sendDailyReport(dateKey, 'manual');
+      res.json({ ok: true, run, ...reportState() });
+    } catch (e: any) {
+      res.status(400).json({ error: e?.message ?? '발송 실패', ...reportState() });
+    }
+  });
+
   // ──────────────── 정적 파일 서빙 ────────────────
   const webDir = staticWebDir();
   if (webDir) {
@@ -847,8 +943,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           }
         }
 
-        if ((msg as any).type === 'worker:rank-report') {
+        // worker:rank-report = 쇼핑, worker:blog-rank-report = 블로그(0.1.57 이상 워커가 보낸다).
+        if ((msg as any).type === 'worker:rank-report' || (msg as any).type === 'worker:blog-rank-report') {
           const rm = msg as any;
+          // 리포트의 워커별 클릭 수를 위해 "어느 워커가, 어떤 모드로" 했는지 함께 남긴다.
+          const worker = workersRepo.list().find((w) => w.id === authenticatedWorkerId);
+          const mode = rm.type === 'worker:blog-rank-report' || worker?.mode === 'blog' ? 'blog' : 'shopping';
           const saved = rankChecksRepo.save({
             keyword: rm.keyword,
             itemName: rm.itemName,
@@ -858,12 +958,17 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
             pageNumber: rm.pageNumber ?? 0,
             found: rm.found !== false,
             checkedAt: Date.now(),
+            workerId: authenticatedWorkerId,
+            workerName: worker?.name,
+            mode,
           });
-          broadcastDashboard({ type: 'rank:update', rank: saved } as any);
+          // 쇼핑 순위추적 화면에는 쇼핑 기록만 실시간으로 보낸다.
+          if (mode === 'shopping') broadcastDashboard({ type: 'rank:update', rank: saved } as any);
         }
 
         if ((msg as any).type === 'worker:crank-report') {
           const rm = msg as any;
+          const worker = workersRepo.list().find((w) => w.id === authenticatedWorkerId);
           const saved = crankChecksRepo.save({
             keyword: rm.keyword,
             cafeName: rm.cafeName,
@@ -872,6 +977,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
             rankPosition: rm.rankPosition ?? null,
             found: rm.found !== false,
             checkedAt: Date.now(),
+            workerId: authenticatedWorkerId,
+            workerName: worker?.name,
           });
           broadcastDashboard({ type: 'crank:update', rank: saved } as any);
         }
@@ -971,6 +1078,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     }
   }, 10000);
 
+  // 매일 9시(한국 시간) 리포트 자동 발송. 대시보드에서 켜기 전에는 아무 일도 하지 않는다.
+  const reportScheduler = startReportScheduler();
+
   const port = options.port ?? DEFAULT_AGENT_PORT;
   const host = options.host ?? '0.0.0.0';
   await new Promise<void>((resolve, reject) => {
@@ -984,6 +1094,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       new Promise<void>((resolve) => {
         clearInterval(wsPingInterval);
         clearInterval(staleInterval);
+        reportScheduler.stop();
         wss.close();
         wssWorker.close();
         server.close(() => resolve());

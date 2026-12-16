@@ -51,6 +51,13 @@ export const API = {
   crankKnowledge: (id: string) => `/api/crank-knowledges/${encodeURIComponent(id)}`,
 
   crankChecks: '/api/crank-checks',
+
+  // 순위 추적 리포트 (텔레그램 발송)
+  reportConfig: '/api/report/config',
+  reportDetectChat: '/api/report/detect-chat',
+  reportTest: '/api/report/test',
+  reportPreview: '/api/report/preview',
+  reportSend: '/api/report/send',
 } as const;
 
 export const WS_PATH = '/ws';

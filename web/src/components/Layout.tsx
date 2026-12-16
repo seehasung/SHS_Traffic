@@ -89,6 +89,7 @@ export default function Layout({ children, email, connected, status, isAdmin, on
                 {isAdmin && dropdownMenu('순위추적', [
                   { path: '/rank-check', label: '상품 순위' },
                   { path: '/crank-check', label: 'C랭크 순위' },
+                  { path: '/reports', label: '리포트 발송' },
                 ])}
                 {isAdmin && tab('/worker-logs', '로그')}
                 <Button

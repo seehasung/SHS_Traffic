@@ -4,6 +4,14 @@ import { NAVER_URL } from '../constants/urls';
 
 const MAX_PAGES = 10;
 
+export interface BlogFindResult {
+  postPage: Page | null;
+  /** 끝까지 찾지 못했을 때만 채워진다. */
+  failed?: { pagesScanned: number; reason: string };
+  /** 글을 찾았을 때의 순위. 서버 순위 보고(= 클릭 1회 기록)에 쓰인다. */
+  rankInfo?: { pageNumber: number; rankPosition: number };
+}
+
 class BlogService {
   private async _removeLayer({ page }: { page: Page }) {
     await page.evaluate(() => {
@@ -47,9 +55,12 @@ class BlogService {
     page: Page;
     siteUrl: string;
     setting: any;
-  }): Promise<{ postPage: Page | null; failed?: { pagesScanned: number; reason: string } }> {
+  }): Promise<BlogFindResult> {
     const isMobile = setting.pageType === 'mobile';
     let pagesScanned = 0;
+    // 순위 보고용: 앞 페이지들에서 지나온 검색 결과 수. 결과 제목을 정확히 못 잡은 페이지가 있으면 순위를 모르는 것으로 한다.
+    let resultsBefore = 0;
+    let rankReliable = true;
 
     for (let i = 2; i < 2 + MAX_PAGES; i++) {
       pagesScanned++;
@@ -58,7 +69,7 @@ class BlogService {
       await crawlerUtil.waitTillHTMLRendered(page, 5000);
 
       // page.evaluate로 XPath + CSS 셀렉터 모두 사용하여 링크 정보 추출 ($x 미지원 대비)
-      const results: { href: string; title: string; index: number }[] = await page.evaluate((mobile: boolean) => {
+      const results: { href: string; title: string; index: number; precise: boolean }[] = await page.evaluate((mobile: boolean) => {
         const cssSelector = mobile
           ? '.sds-comps-text-type-headline1 a, a .sds-comps-text-type-headline1'
           : 'a:has(span.sds-comps-text-type-headline1), a span.sds-comps-text-type-headline1';
@@ -69,6 +80,8 @@ class BlogService {
           const a = el.tagName === 'A' ? el as HTMLAnchorElement : el.closest('a') as HTMLAnchorElement;
           if (a && !anchors.includes(a)) anchors.push(a);
         });
+        // 결과 제목 셀렉터로 잡혔을 때만 "몇 번째 결과인지"를 믿을 수 있다.
+        const precise = anchors.length > 0;
         // 실패 시 모든 검색결과 링크를 수집
         if (anchors.length === 0) {
           const allLinks = document.querySelectorAll('.lst_total .bx a.total_tit, .api_txt_lines a.api_txt_lines, .total_wrap a, .sp_website a') as NodeListOf<HTMLAnchorElement>;
@@ -87,8 +100,10 @@ class BlogService {
           href: a.href || '',
           title: (a.innerText || '').trim(),
           index: idx,
+          precise,
         }));
       }, isMobile);
+      if (results.length === 0 || !results[0].precise) rankReliable = false;
 
       crawlerUtil.log(
         `[${pagesScanned}/${MAX_PAGES}페이지] 검색 결과 ${results.length}개 발견, "${siteUrl}" 매칭 검색 중`,
@@ -136,9 +151,14 @@ class BlogService {
             page,
             linkElement: linkElem as ElementHandle<Element>,
           });
-          return { postPage: postPage ?? null };
+          return {
+            postPage: postPage ?? null,
+            // 순위는 여러 페이지를 통틀어 센 순번. 믿을 수 없으면 0(순위 모름)으로 보고한다.
+            rankInfo: { pageNumber: pagesScanned, rankPosition: rankReliable ? resultsBefore + j + 1 : 0 },
+          };
         }
       }
+      resultsBefore += results.length;
 
       if (isMobile) {
         await crawlerUtil.waitRandom(page, 2, 3);
@@ -171,7 +191,7 @@ class BlogService {
     setting: any,
     keyword: string,
     siteUrl: string,
-  ): Promise<{ postPage: Page | null; failed?: { pagesScanned: number; reason: string } }> {
+  ): Promise<BlogFindResult> {
     const isMobile = setting.pageType === 'mobile';
     const url = isMobile ? NAVER_URL.MOBILE_MAIN : NAVER_URL.MAIN;
 

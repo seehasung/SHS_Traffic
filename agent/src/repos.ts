@@ -1,7 +1,7 @@
 // SQLite ↔ 도메인 객체 매핑. 한 곳에 모아두면 라우트가 매우 단순해진다.
 import { db } from './db';
 import { dbPath } from './paths';
-import type { Knowledge, NaverAccount, Settings, LogEntry, LogLevel, KeywordGroup, Worker, Product, FailedKeyword, RankCheck, CafeEntry, CRankGroup, CRankKnowledge, CRankCheck } from '@shared/types';
+import type { Knowledge, NaverAccount, Settings, LogEntry, LogLevel, KeywordGroup, Worker, Product, FailedKeyword, RankCheck, CafeEntry, CRankGroup, CRankKnowledge, CRankCheck, ReportRun } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { uid } from 'uid';
 import * as fs from 'fs';
@@ -485,17 +485,26 @@ function rowToRankCheck(r: any): RankCheck {
     pageNumber: r.page_number ?? null,
     found: !!r.found,
     checkedAt: r.checked_at,
+    workerId: r.worker_id ?? undefined,
+    workerName: r.worker_name ?? undefined,
+    mode: r.mode === 'blog' ? 'blog' : 'shopping',
   };
 }
 
+/**
+ * rank_checks 에는 쇼핑과 블로그 기록이 함께 들어간다(mode 열로 구분).
+ * 기존 쇼핑 순위추적 화면이 쓰는 조회는 이 조건으로 쇼핑 기록만 본다.
+ */
+const SHOPPING_ONLY = `(mode IS NULL OR mode <> 'blog')`;
+
 export const rankChecksRepo = {
   list(): RankCheck[] {
-    const rows = db().prepare(`SELECT * FROM rank_checks ORDER BY checked_at DESC`).all();
+    const rows = db().prepare(`SELECT * FROM rank_checks WHERE ${SHOPPING_ONLY} ORDER BY checked_at DESC`).all();
     return rows.map(rowToRankCheck);
   },
   latestByItemName(itemName: string): RankCheck[] {
     const rows = db().prepare(
-      `SELECT * FROM rank_checks WHERE item_name = ? ORDER BY checked_at DESC`
+      `SELECT * FROM rank_checks WHERE ${SHOPPING_ONLY} AND item_name = ? ORDER BY checked_at DESC`
     ).all(itemName);
     return rows.map(rowToRankCheck);
   },
@@ -504,38 +513,40 @@ export const rankChecksRepo = {
       SELECT r.* FROM rank_checks r
       INNER JOIN (
         SELECT keyword, item_name, MAX(checked_at) as max_checked
-        FROM rank_checks GROUP BY keyword, item_name
+        FROM rank_checks WHERE ${SHOPPING_ONLY} GROUP BY keyword, item_name
       ) latest ON r.keyword = latest.keyword AND r.item_name = latest.item_name AND r.checked_at = latest.max_checked
+      WHERE (r.mode IS NULL OR r.mode <> 'blog')
       ORDER BY r.item_name, r.keyword
     `).all();
     return rows.map(rowToRankCheck);
   },
   save(input: Omit<RankCheck, 'id'>): RankCheck {
     const result = db().prepare(
-      `INSERT INTO rank_checks(keyword, item_name, purchase_name, group_name, rank_position, page_number, found, checked_at)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO rank_checks(keyword, item_name, purchase_name, group_name, rank_position, page_number, found, checked_at, worker_id, worker_name, mode)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.keyword, input.itemName, input.purchaseName ?? null,
       input.groupName ?? null, input.rankPosition, input.pageNumber,
       input.found ? 1 : 0, input.checkedAt,
+      input.workerId ?? null, input.workerName ?? null, input.mode ?? 'shopping',
     );
     return rowToRankCheck(db().prepare(`SELECT * FROM rank_checks WHERE id = ?`).get(result.lastInsertRowid));
   },
   history(itemName: string, keyword: string): RankCheck[] {
     const rows = db().prepare(
-      `SELECT * FROM rank_checks WHERE item_name = ? AND keyword = ? ORDER BY checked_at DESC LIMIT 100`
+      `SELECT * FROM rank_checks WHERE ${SHOPPING_ONLY} AND item_name = ? AND keyword = ? ORDER BY checked_at DESC LIMIT 100`
     ).all(itemName, keyword);
     return rows.map(rowToRankCheck);
   },
   clickCountByRange(startMs: number, endMs: number): number {
     const row = db().prepare(
-      `SELECT COUNT(*) as cnt FROM rank_checks WHERE found = 1 AND checked_at >= ? AND checked_at < ?`
+      `SELECT COUNT(*) as cnt FROM rank_checks WHERE ${SHOPPING_ONLY} AND found = 1 AND checked_at >= ? AND checked_at < ?`
     ).get(startMs, endMs) as any;
     return row?.cnt ?? 0;
   },
   clickCountByKeyword(itemName: string, keyword: string, startMs: number, endMs: number): number {
     const row = db().prepare(
-      `SELECT COUNT(*) as cnt FROM rank_checks WHERE found = 1 AND item_name = ? AND keyword = ? AND checked_at >= ? AND checked_at < ?`
+      `SELECT COUNT(*) as cnt FROM rank_checks WHERE ${SHOPPING_ONLY} AND found = 1 AND item_name = ? AND keyword = ? AND checked_at >= ? AND checked_at < ?`
     ).get(itemName, keyword, startMs, endMs) as any;
     return row?.cnt ?? 0;
   },
@@ -543,7 +554,7 @@ export const rankChecksRepo = {
     const rows = db().prepare(`
       SELECT DATE(checked_at / 1000, 'unixepoch', 'localtime') as day, COUNT(*) as cnt
       FROM rank_checks
-      WHERE found = 1 AND item_name = ? AND keyword = ?
+      WHERE ${SHOPPING_ONLY} AND found = 1 AND item_name = ? AND keyword = ?
       GROUP BY day ORDER BY day DESC LIMIT 30
     `).all(itemName, keyword) as any[];
     return rows.map((r: any) => ({ date: r.day, count: r.cnt }));
@@ -552,13 +563,21 @@ export const rankChecksRepo = {
     const rows = db().prepare(`
       SELECT item_name, keyword, COUNT(*) as cnt
       FROM rank_checks
-      WHERE found = 1 AND checked_at >= ? AND checked_at < ?
+      WHERE ${SHOPPING_ONLY} AND found = 1 AND checked_at >= ? AND checked_at < ?
       GROUP BY item_name, keyword
     `).all(startMs, endMs) as any[];
     return rows.map((r: any) => ({ itemName: r.item_name, keyword: r.keyword, count: r.cnt }));
   },
+  /** 리포트용: 기간 안의 쇼핑·블로그 기록 전체(오래된 것부터). */
+  listByRange(startMs: number, endMs: number): RankCheck[] {
+    const rows = db().prepare(
+      `SELECT * FROM rank_checks WHERE checked_at >= ? AND checked_at < ? ORDER BY checked_at ASC, id ASC`
+    ).all(startMs, endMs);
+    return rows.map(rowToRankCheck);
+  },
+  /** 쇼핑 순위추적 화면의 "기록 지우기". 블로그 기록은 건드리지 않는다. */
   clearAll() {
-    db().prepare(`DELETE FROM rank_checks`).run();
+    db().prepare(`DELETE FROM rank_checks WHERE ${SHOPPING_ONLY}`).run();
   },
 };
 
@@ -664,6 +683,7 @@ function rowToCRankCheck(row: any): CRankCheck {
   return {
     id: row.id, keyword: row.keyword, cafeName: row.cafe_name, postTitle: row.post_title,
     groupName: row.group_name, rankPosition: row.rank_position, found: !!row.found, checkedAt: row.checked_at,
+    workerId: row.worker_id ?? undefined, workerName: row.worker_name ?? undefined,
   };
 }
 
@@ -681,9 +701,18 @@ export const crankChecksRepo = {
   },
   save(input: Omit<CRankCheck, 'id'>): CRankCheck {
     const result = db().prepare(
-      `INSERT INTO crank_checks(keyword, cafe_name, post_title, group_name, rank_position, found, checked_at) VALUES(?,?,?,?,?,?,?)`
-    ).run(input.keyword, input.cafeName, input.postTitle, input.groupName ?? null, input.rankPosition, input.found ? 1 : 0, input.checkedAt);
+      `INSERT INTO crank_checks(keyword, cafe_name, post_title, group_name, rank_position, found, checked_at, worker_id, worker_name) VALUES(?,?,?,?,?,?,?,?,?)`
+    ).run(
+      input.keyword, input.cafeName, input.postTitle, input.groupName ?? null, input.rankPosition, input.found ? 1 : 0, input.checkedAt,
+      input.workerId ?? null, input.workerName ?? null,
+    );
     return rowToCRankCheck(db().prepare(`SELECT * FROM crank_checks WHERE id = ?`).get(result.lastInsertRowid));
+  },
+  /** 리포트용: 기간 안의 기록 전체(오래된 것부터). */
+  listByRange(startMs: number, endMs: number): CRankCheck[] {
+    return (db().prepare(
+      `SELECT * FROM crank_checks WHERE checked_at >= ? AND checked_at < ? ORDER BY checked_at ASC, id ASC`
+    ).all(startMs, endMs) as any[]).map(rowToCRankCheck);
   },
   history(keyword: string, cafeName: string, postTitle: string): CRankCheck[] {
     return (db().prepare(
@@ -708,6 +737,83 @@ export const crankChecksRepo = {
       GROUP BY day ORDER BY day DESC LIMIT 30
     `).all(keyword, cafeName, postTitle) as any[];
     return rows.map((r: any) => ({ date: r.day, count: r.cnt }));
+  },
+};
+
+// ──────────────── 순위 추적 리포트 ────────────────
+/** 서버 안에서만 쓰는 리포트 설정. 봇 토큰이 들어 있으므로 그대로 응답에 싣지 않는다. */
+export interface ReportConfig {
+  enabled: boolean;
+  botToken: string;
+  botUsername: string;
+  chatId: string;
+  chatName: string;
+  /** 자동 발송을 켠 시각(ms). 꺼져 있으면 0. 켠 뒤에 돌아오는 9시부터 자동 발송한다. */
+  enabledAt: number;
+}
+
+const REPORT_CONFIG_KEY = 'report';
+const EMPTY_REPORT_CONFIG: ReportConfig = { enabled: false, botToken: '', botUsername: '', chatId: '', chatName: '', enabledAt: 0 };
+
+export const reportConfigRepo = {
+  get(): ReportConfig {
+    const row = db().prepare(`SELECT value FROM settings WHERE key = ?`).get(REPORT_CONFIG_KEY) as { value: string } | undefined;
+    if (!row) return { ...EMPTY_REPORT_CONFIG };
+    try {
+      const parsed = JSON.parse(row.value) as Partial<ReportConfig>;
+      return {
+        enabled: parsed.enabled === true,
+        botToken: typeof parsed.botToken === 'string' ? parsed.botToken : '',
+        botUsername: typeof parsed.botUsername === 'string' ? parsed.botUsername : '',
+        chatId: typeof parsed.chatId === 'string' ? parsed.chatId : '',
+        chatName: typeof parsed.chatName === 'string' ? parsed.chatName : '',
+        enabledAt: typeof parsed.enabledAt === 'number' ? parsed.enabledAt : 0,
+      };
+    } catch {
+      return { ...EMPTY_REPORT_CONFIG };
+    }
+  },
+  save(next: ReportConfig): ReportConfig {
+    const value = JSON.stringify(next);
+    const exists = db().prepare(`SELECT 1 FROM settings WHERE key = ?`).get(REPORT_CONFIG_KEY);
+    if (exists) {
+      db().prepare(`UPDATE settings SET value = ? WHERE key = ?`).run(value, REPORT_CONFIG_KEY);
+    } else {
+      db().prepare(`INSERT INTO settings(key, value) VALUES(?, ?)`).run(REPORT_CONFIG_KEY, value);
+    }
+    return next;
+  },
+};
+
+function rowToReportRun(r: any): ReportRun {
+  return {
+    id: r.id,
+    kind: r.kind,
+    periodKey: r.period_key,
+    trigger: r.trigger_type,
+    status: r.status,
+    detail: r.detail ?? '',
+    createdAt: r.created_at,
+  };
+}
+
+export const reportRunsRepo = {
+  add(input: Omit<ReportRun, 'id' | 'createdAt'>): ReportRun {
+    const result = db().prepare(
+      `INSERT INTO report_runs(kind, period_key, trigger_type, status, detail, created_at) VALUES(?, ?, ?, ?, ?, ?)`
+    ).run(input.kind, input.periodKey, input.trigger, input.status, input.detail, Date.now());
+    return rowToReportRun(db().prepare(`SELECT * FROM report_runs WHERE id = ?`).get(result.lastInsertRowid));
+  },
+  recent(limit = 30): ReportRun[] {
+    return (db().prepare(`SELECT * FROM report_runs ORDER BY id DESC LIMIT ?`).all(limit) as any[]).map(rowToReportRun);
+  },
+  /** 자동 발송 판단용: 해당 날짜 리포트의 자동 발송 성공/실패 횟수. */
+  autoCounts(kind: ReportRun['kind'], periodKey: string): { sent: number; failed: number } {
+    const rows = db().prepare(
+      `SELECT status, COUNT(*) as cnt FROM report_runs WHERE kind = ? AND period_key = ? AND trigger_type = 'auto' GROUP BY status`
+    ).all(kind, periodKey) as { status: string; cnt: number }[];
+    const count = (status: string) => rows.find((r) => r.status === status)?.cnt ?? 0;
+    return { sent: count('sent'), failed: count('failed') };
   },
 };
 

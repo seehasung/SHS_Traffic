@@ -208,6 +208,24 @@ export const api = {
         `/api/crank-click-stats/history?keyword=${encodeURIComponent(keyword)}&cafeName=${encodeURIComponent(cafeName)}&postTitle=${encodeURIComponent(postTitle)}`
       ).then((r) => r.items),
   },
+
+  // ─── 순위 추적 리포트 (텔레그램) ───
+  report: {
+    state: () => call<ReportState>('GET', API.reportConfig),
+    saveToken: (botToken: string) => call<ReportState>('PUT', API.reportConfig, { botToken }),
+    setEnabled: (enabled: boolean) => call<ReportState>('PUT', API.reportConfig, { enabled }),
+    disconnect: () => call<ReportState>('PUT', API.reportConfig, { disconnect: true }),
+    detectChat: () => call<ReportState>('POST', API.reportDetectChat),
+    test: () => call<{ ok: true }>('POST', API.reportTest),
+    preview: (date?: string) =>
+      call<{ preview: import('@shared/types').ReportPreview }>('GET', `${API.reportPreview}${date ? `?date=${encodeURIComponent(date)}` : ''}`).then((r) => r.preview),
+    send: (date?: string) => call<ReportState & { ok: true }>('POST', API.reportSend, { date }),
+  },
 };
+
+export interface ReportState {
+  config: import('@shared/types').ReportConfigView;
+  runs: import('@shared/types').ReportRun[];
+}
 
 export { ApiError };

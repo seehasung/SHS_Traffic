@@ -564,11 +564,13 @@ export class WorkerClient extends EventEmitter {
     }
   }
 
-  private sendRankReport(info: { keyword: string; itemName: string; purchaseName?: string; groupName?: string; pageNumber: number; rankPosition: number; found?: boolean }) {
+  private sendRankReport(info: { keyword: string; itemName: string; purchaseName?: string; groupName?: string; pageNumber: number; rankPosition: number; found?: boolean; mode?: 'shopping' | 'blog' }) {
     if (this.ws?.readyState === WebSocket.OPEN && this.isAuthenticated) {
       try {
         const msg: WorkerMessage = {
-          type: 'worker:rank-report' as any,
+          // 블로그 기록은 별도 메시지로 보낸다. 리포트 기능이 없는 예전 서버는 이 메시지를 무시하므로
+          // 블로그 기록이 쇼핑 순위 기록에 섞이지 않는다.
+          type: (info.mode === 'blog' ? 'worker:blog-rank-report' : 'worker:rank-report') as any,
           keyword: info.keyword,
           itemName: info.itemName,
           purchaseName: info.purchaseName,

@@ -16,6 +16,7 @@ import RankCheckPage from '@/pages/RankCheckPage';
 import CRankPage from '@/pages/CRankPage';
 import CafeManagePage from '@/pages/CafeManagePage';
 import CRankCheckPage from '@/pages/CRankCheckPage';
+import ReportPage from '@/pages/ReportPage';
 import Layout from '@/components/Layout';
 import { api } from '@/api';
 import type { LogEntry } from '@shared/types';
@@ -106,6 +107,7 @@ function Authed({
           {isAdmin && <Route path="/worker-logs" element={<WorkerLogsPage />} />}
           {isAdmin && <Route path="/rank-check" element={<RankCheckPage />} />}
           {isAdmin && <Route path="/crank-check" element={<CRankCheckPage />} />}
+          {isAdmin && <Route path="/reports" element={<ReportPage />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Layout>
