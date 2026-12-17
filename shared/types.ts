@@ -89,8 +89,9 @@ export interface Settings {
   selectProductOption?: YN;
   shoppingRandomSearch?: YN;
   vpnType?: 'hi' | 'cool' | 'momo';
+  /** 일반·가격비교: 최대 페이지 수. 비우면 DEFAULT_MAX_PAGES. */
   maxPages?: number;
-  /** +스토어: 최대 스크롤 횟수 (기본 20) */
+  /** +스토어: 최대 스크롤 횟수. 비우면 DEFAULT_PLUS_MAX_SCROLL. */
   plusMaxScroll?: number;
   /** C랭크: 최대 검색 순위 (기본 100) */
   maxCafeRank?: number;
@@ -99,6 +100,13 @@ export interface Settings {
   서비스번호?: number;
   상품번호?: number;
 }
+
+/**
+ * 설정을 비워 뒀을 때 크롤러가 쓰는 값. 설정 화면과 크롤러가 반드시 같은 값을 보게 한다.
+ * (한쪽에만 적어 두면 화면에 보이는 숫자와 실제 동작이 어긋난다)
+ */
+export const DEFAULT_MAX_PAGES = 100;
+export const DEFAULT_PLUS_MAX_SCROLL = 100;
 
 export const DEFAULT_SETTINGS: Settings = {
   pageType: 'pc',

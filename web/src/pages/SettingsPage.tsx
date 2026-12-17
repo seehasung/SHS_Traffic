@@ -23,7 +23,7 @@ import {
   useToast,
 } from '@chakra-ui/react';
 import type { Settings, KnowledgeMode, SettingsMode } from '@shared/types';
-import { DEFAULT_SETTINGS } from '@shared/types';
+import { DEFAULT_SETTINGS, DEFAULT_MAX_PAGES, DEFAULT_PLUS_MAX_SCROLL } from '@shared/types';
 import { api } from '@/api';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -375,7 +375,7 @@ function SettingsForm({ mode, isAdmin }: { mode: SettingsMode; isAdmin: boolean 
             <Section title="검색 설정">
               <Field label="상품 검색 시 최대 페이지 수">
                 <HStack>
-                  <NumberInput size="sm" w="100px" value={s.maxPages ?? 200} min={1} max={500} onChange={(_, v) => set('maxPages', v || 200)}>
+                  <NumberInput size="sm" w="100px" value={s.maxPages ?? DEFAULT_MAX_PAGES} min={1} max={500} onChange={(_, v) => set('maxPages', v || DEFAULT_MAX_PAGES)}>
                     <NumberInputField />
                   </NumberInput>
                   <Text fontSize="sm" color="gray.500">페이지</Text>
@@ -383,7 +383,7 @@ function SettingsForm({ mode, isAdmin }: { mode: SettingsMode; isAdmin: boolean 
               </Field>
               <Field label="+스토어 최대 스크롤 횟수">
                 <HStack>
-                  <NumberInput size="sm" w="100px" value={s.plusMaxScroll ?? 100} min={1} max={200} onChange={(_, v) => set('plusMaxScroll', v || 100)}>
+                  <NumberInput size="sm" w="100px" value={s.plusMaxScroll ?? DEFAULT_PLUS_MAX_SCROLL} min={1} max={200} onChange={(_, v) => set('plusMaxScroll', v || DEFAULT_PLUS_MAX_SCROLL)}>
                     <NumberInputField />
                   </NumberInput>
                   <Text fontSize="sm" color="gray.500">회</Text>

@@ -1,5 +1,6 @@
 import type { Browser, Page, ElementHandle } from 'puppeteer-core';
 import { isEmpty, random, sample, shuffle } from 'lodash';
+import { DEFAULT_MAX_PAGES, DEFAULT_PLUS_MAX_SCROLL } from '@shared/types';
 import { crawlerUtil } from '../utils/crawlerUtil';
 import { NAVER_URL } from '../constants/urls';
 import { imitateService } from './imitateService';
@@ -609,15 +610,21 @@ class KnowledgeService {
       }
       await crawlerUtil.waitTillHTMLRendered(shoppingResultPage!);
 
-      // 스크롤 횟수: 설정(plusMaxScroll)이 있으면 그 값, 없으면 100회
-      const plusMaxScroll = Number(setting.plusMaxScroll) || 100;
+      // 스크롤 횟수: 설정(plusMaxScroll)이 있으면 그 값, 없으면 공용 기본값
+      const plusMaxScroll = Number(setting.plusMaxScroll) || DEFAULT_PLUS_MAX_SCROLL;
+      let plusScrollsDone = 0;
+      // 판매처가 지정되면 아래에서 상품을 눌러도 되지 않으므로 그대로 스크롤을 이어간다.
+      // 그래도 "찾기는 했다"는 사실은 남겨서, 루프를 다 돌았을 때 실패로 잘못 보고하지 않게 한다.
+      let plusFoundRankInfo: RankInfo | undefined;
+
       for (let i = 0; i < plusMaxScroll; i++) {
+        plusScrollsDone = i + 1;
         await crawlerUtil.autoScroll(shoppingResultPage!, '', 200, 200, 3000).catch(console.error);
         await this.assertNotLoginRedirectBeforeProductClick(shoppingResultPage, 'shoppingList');
 
         const itemsSelector = '*[class*=basicProductCard_basic_product_card]';
         const items = (await shoppingResultPage?.$$(itemsSelector)) ?? [];
-        const { itemLinkElement, itemElement } = await this.findTargetInProductList(
+        const { itemLinkElement, itemElement, itemIndex, rankPosition } = await this.findTargetInProductList(
           items, isMobile, itemName, setting?.isIncludeAds === 'Y', isPlus,
         );
         const isFoundTarget = !!itemElement;
@@ -628,10 +635,16 @@ class KnowledgeService {
           continue;
         }
 
+        // [순위 보고 유지] 플러스스토어는 페이지를 넘기지 않고 한 목록을 늘려가므로 페이지 번호는 항상 1이다.
+        const itemRank = await this.extractProductRankByElementHandle(itemLinkElement);
+        plusFoundRankInfo = {
+          pageNumber: 1,
+          rankPosition: Number(itemRank) || rankPosition || itemIndex || 0,
+        };
+
         // 타겟 찾음 & 판매처 없음 (판매처가 지정된 경우 플러스스토어에서는 누르지 않고 계속 스크롤한다)
         if (isFoundTarget && !purchaseName) {
-          const itemRank = await this.extractProductRankByElementHandle(itemLinkElement);
-          crawlerUtil.log(`[플러스 스토어에서 타겟상품을 찾았습니다.] ${itemRank}번째 상품입니다.`);
+          crawlerUtil.log(`[플러스 스토어에서 타겟상품을 찾았습니다.] ${plusFoundRankInfo.rankPosition}번째 상품입니다.`);
           await crawlerUtil.waitRandom(shoppingResultPage!, 10, 13);
           purchaseDetailPage = await this.getProductDestination(
             await crawlerUtil.getNewPageByClick({
@@ -641,17 +654,26 @@ class KnowledgeService {
           );
           await purchaseDetailPage?.bringToFront();
           purchaseDetailPage = await this._settleOpenedProductPage(browser, purchaseDetailPage, shoppingResultPage!, itemLinkElement, itemName);
-          return { shoppingResultPage, purchaseDetailPage };
+          return { shoppingResultPage, purchaseDetailPage, rankInfo: plusFoundRankInfo };
         }
       }
-      return { shoppingResultPage };
+
+      // 상품을 보기는 했으면 순위만 남긴다. 한 번도 못 봤을 때만 실패 키워드로 보고한다.
+      if (plusFoundRankInfo) return { shoppingResultPage, rankInfo: plusFoundRankInfo };
+      return {
+        shoppingResultPage,
+        failed: {
+          pagesScanned: plusScrollsDone,
+          reason: `플러스스토어에서 ${plusScrollsDone}회 스크롤까지 상품을 찾지 못함`,
+        },
+      };
     }
 
     // ============================================================
     // 일반·가격비교: 페이지를 넘기며 찾는다
-    // 최대 페이지 수: 설정(maxPages)이 있으면 그 값, 없으면 100페이지
+    // 최대 페이지 수: 설정(maxPages)이 있으면 그 값, 없으면 공용 기본값
     // ============================================================
-    const MAX_PAGES = Number(setting.maxPages) || 100;
+    const MAX_PAGES = Number(setting.maxPages) || DEFAULT_MAX_PAGES;
     let pagesScanned = 0;
     // [실패 키워드 추적 유지] 실제로 상품이 보인 "서로 다른 목록"만 센다.
     // - 접속 제한 화면처럼 상품이 하나도 없는 화면은 세지 않는다(잘못된 자동 OFF 방지).
