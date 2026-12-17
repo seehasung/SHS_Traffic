@@ -77,6 +77,13 @@ function getWorkerStatusList(): WorkerStatus[] {
  * 연결된 모든 워커에게 본인 그룹에 해당하는 최신 설정/키워드/계정을 push.
  * 호스트에서 키워드/그룹/네이버계정/설정이 변경된 직후 호출.
  */
+/** 일괄 처리 본문의 id 목록을 검사한다. 비었거나 배열이 아니면 null. */
+function readIdList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const ids = value.map((v) => String(v ?? '').trim()).filter(Boolean);
+  return ids.length > 0 ? ids : null;
+}
+
 function broadcastConfigToAllWorkers() {
   const allKnowledges = knowledgesRepo.list().filter((k) => k.isActive !== false);
   const naverAccounts = naverAccountsRepo.list();
@@ -374,6 +381,22 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     }
     broadcastConfigToAllWorkers();
     res.json({ ok: true, updated });
+  });
+  // 체크한 항목 일괄 ON/OFF. 한 건씩 보내면 워커 설정 브로드캐스트가 그만큼 반복되므로 묶어서 처리한다.
+  app.patch('/api/knowledges/bulk-active', (req, res) => {
+    const ids = readIdList(req.body?.ids);
+    if (!ids) return res.status(400).json({ error: 'INVALID_INPUT' });
+    const updated = knowledgesRepo.setActiveMany(ids, !!req.body?.isActive);
+    broadcastConfigToAllWorkers();
+    res.json({ ok: true, updated });
+  });
+  // 본문에 목록을 실어야 해서 DELETE 가 아니라 POST 를 쓴다.
+  app.post('/api/knowledges/bulk-delete', (req, res) => {
+    const ids = readIdList(req.body?.ids);
+    if (!ids) return res.status(400).json({ error: 'INVALID_INPUT' });
+    const deleted = knowledgesRepo.removeMany(ids);
+    broadcastConfigToAllWorkers();
+    res.json({ ok: true, deleted });
   });
   app.delete('/api/knowledges/:id', (req, res) => {
     knowledgesRepo.remove(req.params.id);

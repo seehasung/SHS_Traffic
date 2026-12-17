@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Box,
   Button,
+  ButtonGroup,
+  Checkbox,
   Flex,
   Heading,
   HStack,
@@ -49,7 +51,8 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
   const [productQuery, setProductQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
-  const [deleteTarget, setDeleteTarget] = useState<{ type: 'group' | 'knowledge'; id: string; label: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: 'group' | 'knowledge' | 'bulk'; id: string; label: string } | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const { isOpen, onOpen, onClose } = useDisclosure();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const toast = useToast();
@@ -115,6 +118,11 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
   useEffect(() => {
     refreshKnowledges();
   }, [refreshKnowledges]);
+
+  // 그룹을 바꾸면 이전 그룹에서 골라둔 체크는 버린다.
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [selectedGroupName]);
 
   const getWorkerForGroup = useCallback((groupName: string): Worker | undefined => {
     return workers.find((w) => w.assignedGroupNames.includes(groupName));
@@ -194,17 +202,25 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
-    if (deleteTarget.type === 'group') {
-      const group = groups.find((g) => g.id === deleteTarget.id);
-      await api.keywordGroups.remove(deleteTarget.id);
-      if (group && selectedGroupName === group.groupName) {
-        setSelectedGroupName(null);
+    try {
+      if (deleteTarget.type === 'group') {
+        const group = groups.find((g) => g.id === deleteTarget.id);
+        await api.keywordGroups.remove(deleteTarget.id);
+        if (group && selectedGroupName === group.groupName) {
+          setSelectedGroupName(null);
+        }
+        await refreshGroups();
+      } else if (deleteTarget.type === 'bulk') {
+        const result = await api.knowledges.removeMany(selectedVisibleIds);
+        setSelectedIds([]);
+        toast({ title: `${result.deleted}개 키워드 삭제됨`, status: 'success', duration: 2000, position: 'top' });
+      } else {
+        await api.knowledges.remove(deleteTarget.id);
       }
-      await refreshGroups();
-    } else {
-      await api.knowledges.remove(deleteTarget.id);
+      await refreshKnowledges();
+    } catch (e) {
+      toast({ title: '삭제 실패', description: String((e as Error).message), status: 'error', position: 'top' });
     }
-    await refreshKnowledges();
     onClose();
     setDeleteTarget(null);
   };
@@ -229,6 +245,54 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
       setAllKnowledges((prev) => prev.map((x) => (x.id === k.id ? { ...x, isActive: !nextActive } : x)));
       toast({ title: '변경 실패', description: String((e as Error).message), status: 'error', position: 'top' });
     }
+  };
+
+  // ── 체크박스 선택 ──
+  // 목록에 실제로 보이는 항목만 대상으로 삼는다. 그룹을 옮기거나 목록을 새로 받으면
+  // 사라진 id 는 자동으로 빠지므로 따로 정리할 필요가 없다.
+  const selectedVisibleIds = useMemo(
+    () => items.filter((k) => selectedIds.includes(k.id)).map((k) => k.id),
+    [items, selectedIds],
+  );
+  const allVisibleChecked = items.length > 0 && selectedVisibleIds.length === items.length;
+  const someVisibleChecked = selectedVisibleIds.length > 0 && !allVisibleChecked;
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allVisibleChecked ? [] : items.map((k) => k.id));
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const bulkSetActive = async (isActive: boolean) => {
+    const ids = selectedVisibleIds;
+    if (ids.length === 0) return;
+    const before = items;
+    // 낙관적 업데이트
+    setItems((prev) => prev.map((x) => (ids.includes(x.id) ? { ...x, isActive } : x)));
+    setAllKnowledges((prev) => prev.map((x) => (ids.includes(x.id) ? { ...x, isActive } : x)));
+    try {
+      const result = await api.knowledgesActive.setMany(ids, isActive);
+      toast({
+        title: `${result.updated}개 키워드 ${isActive ? '활성화됨' : '비활성화됨'}`,
+        description: isActive ? '워커가 다음 사이클부터 작업합니다' : '워커가 작업하지 않습니다',
+        status: isActive ? 'success' : 'warning',
+        duration: 2000,
+        position: 'top',
+      });
+      setSelectedIds([]);
+    } catch (e) {
+      setItems(before);
+      await refreshKnowledges();
+      toast({ title: '일괄 변경 실패', description: String((e as Error).message), status: 'error', position: 'top' });
+    }
+  };
+
+  const confirmBulkDelete = () => {
+    if (selectedVisibleIds.length === 0) return;
+    setDeleteTarget({ type: 'bulk', id: '', label: `선택한 키워드 ${selectedVisibleIds.length}개` });
+    onOpen();
   };
 
   const addKnowledge = async () => {
@@ -465,6 +529,36 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
                 </HStack>
               </Box>
 
+              <Flex justify="space-between" align="center" mb={2} minH="32px" gap={3}>
+                {selectedVisibleIds.length > 0 ? (
+                  <>
+                    <HStack spacing={2}>
+                      <Badge colorScheme="blue" fontSize="xs" px={2} py={1} borderRadius="md">
+                        {selectedVisibleIds.length}개 선택됨
+                      </Badge>
+                      <Button size="xs" variant="ghost" onClick={() => setSelectedIds([])}>
+                        선택 해제
+                      </Button>
+                    </HStack>
+                    <ButtonGroup size="xs" isAttached variant="outline">
+                      <Button colorScheme="green" onClick={() => bulkSetActive(true)}>
+                        일괄 ON
+                      </Button>
+                      <Button colorScheme="orange" onClick={() => bulkSetActive(false)}>
+                        일괄 OFF
+                      </Button>
+                      <Button colorScheme="red" leftIcon={<FiTrash2 />} onClick={confirmBulkDelete}>
+                        일괄 삭제
+                      </Button>
+                    </ButtonGroup>
+                  </>
+                ) : (
+                  <Text fontSize="xs" color="gray.400">
+                    왼쪽 체크박스로 여러 개를 골라 한 번에 켜고 끄거나 지울 수 있습니다.
+                  </Text>
+                )}
+              </Flex>
+
               {items.some((k) => !(k.isActive ?? true)) && (
                 <Flex justify="flex-end" mb={2}>
                   <Button
@@ -492,6 +586,16 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
                 <Table size="sm">
                   <Thead bg="gray.50">
                     <Tr>
+                      <Th w="40px" textAlign="center">
+                        <Tooltip label={allVisibleChecked ? '전체 선택 해제' : '전체 선택'} hasArrow>
+                          <Checkbox
+                            isChecked={allVisibleChecked}
+                            isIndeterminate={someVisibleChecked}
+                            isDisabled={items.length === 0}
+                            onChange={toggleSelectAll}
+                          />
+                        </Tooltip>
+                      </Th>
                       <Th w="70px" textAlign="center">활성</Th>
                       <Th w="70px" textAlign="center">모드</Th>
                       <Th>키워드</Th>
@@ -505,8 +609,16 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
                     {items.map((k) => {
                       const active = k.isActive ?? true;
                       const isBlog = (k.mode ?? 'shopping') === 'blog';
+                      const checked = selectedIds.includes(k.id);
                       return (
-                        <Tr key={k.id} bg={active ? undefined : 'gray.50'} opacity={active ? 1 : 0.65}>
+                        <Tr
+                          key={k.id}
+                          bg={checked ? 'blue.50' : active ? undefined : 'gray.50'}
+                          opacity={active ? 1 : 0.65}
+                        >
+                          <Td textAlign="center">
+                            <Checkbox isChecked={checked} onChange={() => toggleSelectOne(k.id)} />
+                          </Td>
                           <Td textAlign="center">
                             <Tooltip
                               label={active ? '클릭하면 OFF (워커가 작업하지 않음)' : '클릭하면 ON (워커가 다음 사이클부터 작업)'}
@@ -549,7 +661,7 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
                     })}
                     {items.length === 0 && (
                       <Tr>
-                        <Td colSpan={7} textAlign="center" color="gray.500" py={6}>
+                        <Td colSpan={8} textAlign="center" color="gray.500" py={6}>
                           이 그룹에 등록된 항목이 없습니다.
                         </Td>
                       </Tr>

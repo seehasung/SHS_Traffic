@@ -80,6 +80,8 @@ export const api = {
         (r) => r.item,
       ),
     remove: (id: string) => call<{ ok: true }>('DELETE', API.knowledge(id)),
+    removeMany: (ids: string[]) =>
+      call<{ ok: true; deleted: number }>('POST', '/api/knowledges/bulk-delete', { ids }),
   },
   naverAccounts: {
     list: () => call<{ items: NaverAccount[] }>('GET', API.naverAccounts).then((r) => r.items),
@@ -132,6 +134,8 @@ export const api = {
       call<{ item: import('@shared/types').Knowledge }>('PATCH', `/api/knowledges/${encodeURIComponent(id)}/active`, { isActive }).then((r) => r.item),
     setGroup: (groupName: string, isActive: boolean) =>
       call<{ ok: true; updated: number }>('PATCH', '/api/knowledges/group-active', { groupName, isActive }),
+    setMany: (ids: string[], isActive: boolean) =>
+      call<{ ok: true; updated: number }>('PATCH', '/api/knowledges/bulk-active', { ids, isActive }),
   },
   workerFailedKeywords: {
     list: (workerId?: string, limit = 2000) => {

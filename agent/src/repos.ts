@@ -213,7 +213,34 @@ export const knowledgesRepo = {
   remove(id: string) {
     db().prepare(`DELETE FROM knowledges WHERE id = ?`).run(id);
   },
+  /** 체크한 항목을 한 번에 켜고 끈다. 바뀐 건수를 돌려준다. */
+  setActiveMany(ids: string[], active: boolean): number {
+    const now = Date.now();
+    return eachIdChunk(ids, (chunk, placeholders) =>
+      db()
+        .prepare(`UPDATE knowledges SET is_active = ?, updated_at = ? WHERE id IN (${placeholders})`)
+        .run(active ? 1 : 0, now, ...chunk).changes,
+    );
+  },
+  /** 체크한 항목을 한 번에 지운다. 지운 건수를 돌려준다. */
+  removeMany(ids: string[]): number {
+    return eachIdChunk(ids, (chunk, placeholders) =>
+      db().prepare(`DELETE FROM knowledges WHERE id IN (${placeholders})`).run(...chunk).changes,
+    );
+  },
 };
+
+/** IN 절의 파라미터 수에는 상한이 있어 한 번에 몰아넣지 않고 끊어서 실행한다. */
+function eachIdChunk(ids: string[], run: (chunk: string[], placeholders: string) => number): number {
+  const CHUNK = 500;
+  let affected = 0;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const chunk = ids.slice(i, i + CHUNK);
+    if (chunk.length === 0) continue;
+    affected += run(chunk, chunk.map(() => '?').join(','));
+  }
+  return affected;
+}
 
 // ──────────────── naver accounts ────────────────
 function rowToNaver(r: any): NaverAccount {
