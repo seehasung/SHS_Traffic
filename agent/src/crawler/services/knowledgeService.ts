@@ -1077,31 +1077,6 @@ class KnowledgeService {
     }
   }
 
-  async 타겟스토어전체상품메뉴클릭({ page, minWaitTime, maxWaitTime }: { page: Page; minWaitTime: number; maxWaitTime: number }) {
-    try {
-      if (!this.isSmartStore(page)) return;
-      crawlerUtil.log('[타겟스토어전체상품메뉴클릭] 시작');
-      await crawlerUtil.clickBySelector(page, 'li[class*=all]');
-      await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
-      crawlerUtil.log('[타겟스토어전체상품메뉴클릭] 완료');
-    } catch (e: any) {
-      crawlerUtil.log(`[타겟스토어전체상품메뉴클릭] 에러: ${e.message}`);
-    }
-  }
-
-  async 타겟스토어전체상품메뉴클릭_모바일({ page, minWaitTime, maxWaitTime }: { page: Page; minWaitTime: number; maxWaitTime: number }) {
-    try {
-      if (!this.isSmartStore(page)) return;
-      crawlerUtil.log('[타겟스토어전체상품메뉴클릭] 시작');
-      await crawlerUtil.clickBySelector(page, '*[class*=storename]');
-      await crawlerUtil.clickBySelector(page, '*[role="menu"] li:last-child a');
-      await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
-      crawlerUtil.log('[타겟스토어전체상품메뉴클릭] 완료');
-    } catch (e: any) {
-      crawlerUtil.log(`[타겟스토어전체상품메뉴클릭_모바일] 에러: ${e.message}`);
-    }
-  }
-
   async 타겟스토어랜덤상품클릭({ page, setting, minWaitTime, maxWaitTime }: { page: Page; setting: any; minWaitTime: number; maxWaitTime: number }) {
     try {
       if (!this.isSmartStore(page)) return;
@@ -1227,18 +1202,17 @@ class KnowledgeService {
     crawlerUtil.log('[08. 타겟 스토어의 다른 제품 랜덤클릭 + 5~10초 체류]');
     await this.타겟스토어의다른상품클릭({ browser, page, minWaitTime: 5, maxWaitTime: 10, setting });
 
-    crawlerUtil.log('[09. 타겟 스토어 홈 클릭 + 전체 상품 클릭 + 5~10초 체류]');
-    if (setting.pageType === 'pc') await this.타겟스토어전체상품메뉴클릭({ page, minWaitTime: 5, maxWaitTime: 10 });
-    if (setting.pageType === 'mobile') await this.타겟스토어전체상품메뉴클릭_모바일({ page, minWaitTime: 5, maxWaitTime: 10 });
+    // (구) 전체상품 메뉴 클릭 단계는 뺐다. 스마트스토어에 li[class*=all] 메뉴가 더 이상 없어
+    // 매번 셀렉터 오류로 끝났고, 실패하면 체류 시간도 생기지 않아 하는 일이 없었다.
 
-    crawlerUtil.log('[10. 랜덤상품 클릭 + 5~10초 체류]');
+    crawlerUtil.log('[09. 랜덤상품 클릭 + 5~10초 체류]');
     await this.타겟스토어랜덤상품클릭({ page, setting, minWaitTime: 5, maxWaitTime: 10 });
 
-    crawlerUtil.log('[11. 장바구니 클릭 + 하단까지 스크롤 + 5~10초 체류]');
+    crawlerUtil.log('[10. 장바구니 클릭 + 하단까지 스크롤 + 5~10초 체류]');
     if (setting.pageType === 'pc') await this.타겟스토어장바구니클릭({ browser, page, minWaitTime: 5, maxWaitTime: 10 });
     if (setting.pageType === 'mobile') await this.타겟스토어장바구니클릭_모바일({ page, setting, minWaitTime: 5, maxWaitTime: 10 });
 
-    crawlerUtil.log('[12. 로그인 클릭 + 5~10초 체류]');
+    crawlerUtil.log('[11. 로그인 클릭 + 5~10초 체류]');
     await this.로그인버튼클릭({ page, setting, minWaitTime: 5, maxWaitTime: 10 });
 
     crawlerUtil.log('[12. 네이버 홈으로 이동]');
