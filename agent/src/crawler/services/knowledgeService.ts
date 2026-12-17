@@ -439,6 +439,73 @@ class KnowledgeService {
     return purchaseDetailPage;
   }
 
+  // ──────────────── 쇼핑 영역 진입 링크 ────────────────
+
+  /**
+   * 통합검색 결과에서 쇼핑 영역으로 들어가는 링크 후보를 우선순위대로 만든다.
+   *
+   * 일반(가격비교1)은 탭 바의 "쇼핑" 탭이다. 이 탭의 href 는 /p/crd/rd 로 시작하는 클릭 추적 링크이고
+   * 진짜 목적지는 u= 파라미터 안에 퍼센트 인코딩되어 들어있다. 평문 주소는 cru 속성에만 있다.
+   * 가격비교2/+스토어는 탭이 아니라 결과 최상단 서비스 바로가기 카드이고, 거기엔 평문 href 가 그대로 있다.
+   */
+  private _shoppingEntrySelectors(opts: { isMobile: boolean; isSpecial: boolean; isPlus: boolean }): string[] {
+    const { isMobile, isSpecial, isPlus } = opts;
+    if (isPlus) {
+      return [
+        'a[href^="https://shopping.naver.com/ns/home"]',
+        'a[href*="shopping.naver.com/ns/home"]',
+      ];
+    }
+    if (isSpecial) {
+      return [
+        'a[href^="https://search.shopping.naver.com/home"]',
+        'a[href*="search.shopping.naver.com/home"]',
+      ];
+    }
+    // "//" 를 붙여야 search 가 msearch 에 섞여 걸리지 않는다.
+    const host = isMobile ? 'msearch.shopping.naver.com' : 'search.shopping.naver.com';
+    return [
+      `a[role=tab][cru*="//${host}/search"]`,
+      `a[role=tab][href*="%2F%2F${host}%2Fsearch"]`,
+      `a[role=tab][href*="//${host}/search"]`,
+    ];
+  }
+
+  /** 탭 바에서 글자가 "쇼핑"인 탭을 집는다. 주소 기반 셀렉터가 전부 빗나갔을 때만 쓴다. */
+  private async _findShoppingTabByLabel(page: Page): Promise<ElementHandle<Element> | null> {
+    const handle = await page.evaluateHandle(() => {
+      const tabs = Array.from(document.querySelectorAll('a[role=tab], .tab_menu a'));
+      return tabs.find((a) => (a.textContent || '').replace('새 창 열림', '').trim() === '쇼핑') ?? null;
+    });
+    const element = handle.asElement() as ElementHandle<Element> | null;
+    if (!element) await handle.dispose();
+    return element;
+  }
+
+  /** 쇼핑 진입 링크를 찾을 때까지 후보 셀렉터를 번갈아 확인한다. */
+  private async _findShoppingEntryElement(
+    page: Page,
+    opts: { isMobile: boolean; isSpecial: boolean; isPlus: boolean },
+    timeoutMs = 30000,
+  ): Promise<{ element: ElementHandle<Element>; selector: string } | null> {
+    const selectors = this._shoppingEntrySelectors(opts);
+    const isTab = !opts.isSpecial && !opts.isPlus;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      for (const selector of selectors) {
+        const element = await page.$(selector).catch(() => null);
+        if (element) return { element, selector };
+      }
+      if (isTab) {
+        const byLabel = await this._findShoppingTabByLabel(page).catch(() => null);
+        if (byLabel) return { element: byLabel, selector: 'a[role=tab] (텍스트 "쇼핑")' };
+      }
+      await crawlerUtil.delay(500);
+    }
+    return null;
+  }
+
   // ──────────────── 상품 찾기 본체 ────────────────
 
   /**
@@ -468,17 +535,13 @@ class KnowledgeService {
 
     await crawlerUtil.waitRandom(page, 1, 2);
 
-    let shoppingTabSelector = isPc
-      ? 'a[role=tab][href*="search.shopping.naver.com/search"]'
-      : 'a[role=tab][href*="msearch.shopping.naver.com/search"]';
-    shoppingTabSelector = isSpecial || isPlus ? '.sds-comps-text' : shoppingTabSelector;
-
-    await page.waitForSelector(shoppingTabSelector).catch(async (e) => {
+    const shoppingEntry = await this._findShoppingEntryElement(page, { isMobile, isSpecial, isPlus });
+    if (!shoppingEntry) {
       await this.assertNotLoginRedirectBeforeProductClick(page, 'searchResult');
-      throw e;
-    });
-    const shoppingTabElement = await page.$(shoppingTabSelector);
-    if (!shoppingTabElement) throw new Error('쇼핑탭을 찾지 못했습니다.');
+      throw new Error('쇼핑탭을 찾지 못했습니다.');
+    }
+    const shoppingTabElement = shoppingEntry.element;
+    crawlerUtil.log(`쇼핑 진입 링크를 찾았습니다. (${shoppingEntry.selector})`);
 
     let shoppingResultPage = await crawlerUtil.getNewPageByClick({ browser, page, linkElement: shoppingTabElement });
     let shoppingDetailPage: Page | undefined;
@@ -988,7 +1051,7 @@ class KnowledgeService {
       await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
       crawlerUtil.log('[타겟스토어의다른상품클릭] 완료');
     } catch (e: any) {
-      crawlerUtil.log(`[타겟스토어전체상품메뉴클릭] 에러: ${e.message}`);
+      crawlerUtil.log(`[타겟스토어의다른상품클릭] 에러: ${e.message}`);
     }
   }
 
