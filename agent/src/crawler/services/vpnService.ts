@@ -14,8 +14,18 @@ interface VpnConnectParams {
   상품번호: number;
 }
 
+/** 창 찾기에 쓸, 프로그램마다 확실한 이름 조각. */
+const VPN_WINDOW_KEYWORDS: Record<VpnType, string[]> = {
+  hi: ['haiip', 'hai-ip', 'hai'],
+  cool: ['coolip', 'cool-ip', 'cool'],
+  momo: ['momoip', 'momo-ip', 'momo'],
+};
+
 class VpnService {
   currentIp = '';
+
+  /** 마지막으로 선택된 아이피 변경 프로그램. 창을 찾을 때 이름 힌트로 쓴다. */
+  private currentVpnType: VpnType | undefined;
 
   // 조회가 길어지면 IP 변경 재시도 주기가 통째로 밀리므로 전체 시한을 둔다.
   //
@@ -46,6 +56,7 @@ class VpnService {
   }
 
   이미지디렉토리설정(vpnType: VpnType): void {
+    this.currentVpnType = vpnType;
     const isPackaged = !!(process as any).resourcesPath && process.env.AGENT_DEV !== '1';
 
     if (isPackaged) {
@@ -382,26 +393,45 @@ class VpnService {
     await keyboard.releaseKey(Key.LeftAlt);
   }
 
+  /**
+   * VPN 창을 포그라운드로 올린다.
+   *
+   * 핫키가 전역 등록이 아니거나 Chromium/Electron 창이 Alt 조합을 먼저 삼키는 경우,
+   * 이 과정이 없으면 핫키가 VPN 프로그램에 영영 도달하지 않는다.
+   * SendKeys 도 "포커스를 가진 창"으로만 가므로 매 시도 전에 다시 올려야 한다.
+   *
+   * @returns 포그라운드 전환까지 성공했는지
+   */
+  private async VPN창활성화(quiet = false): Promise<boolean> {
+    const keywords = this.currentVpnType ? VPN_WINDOW_KEYWORDS[this.currentVpnType] : [];
+    const found = await focusVpnWindow(keywords);
+
+    if (!found) {
+      crawlerUtil.log('[VPN] 아이피 변경 프로그램 창을 찾지 못했습니다. 핫키가 전달되지 않습니다.');
+      const windows = await listTopLevelWindows();
+      if (windows.length > 0) crawlerUtil.log(`[VPN] 현재 열린 창 목록: ${windows.join(' / ')}`);
+      return false;
+    }
+
+    if (!found.foreground) {
+      // 창은 찾았는데 앞으로 못 끌어왔다. 대개 VPN 쪽이 관리자 권한으로 떠 있어
+      // 권한이 낮은 워커의 입력을 윈도우가 막는 경우다.
+      crawlerUtil.log(
+        `[VPN] 창(${found.label})을 찾았지만 맨 앞으로 올리지 못했습니다. ` +
+          'SHS_Traffic 을 관리자 권한으로 실행하면 해결되는 경우가 많습니다.',
+      );
+      return false;
+    }
+
+    if (!quiet) crawlerUtil.log(`[VPN] 아이피 변경 프로그램 창을 활성화했습니다: ${found.label}`);
+    await crawlerUtil.delay(500);
+    return true;
+  }
+
   async 핫키로IP변경(_userMe: any): Promise<string> {
     const MAX_TRY = 10;
 
-    // VPN 창을 포그라운드로 올려둔다.
-    // 핫키가 전역 등록이 아니거나, Chromium/Electron 창이 Alt 조합을 먼저 삼키는 경우
-    // 이 과정이 없으면 핫키가 VPN 프로그램에 영영 도달하지 않는다.
-    const focused = await focusVpnWindow();
-    if (focused) {
-      crawlerUtil.log(`[VPN] 아이피 변경 프로그램 창을 활성화했습니다: ${focused}`);
-      await crawlerUtil.delay(500);
-    } else {
-      const windows = await listTopLevelWindows();
-      crawlerUtil.log(
-        '[VPN] 아이피 변경 프로그램 창을 찾지 못했습니다. 핫키가 전달되지 않을 수 있습니다.',
-      );
-      if (windows.length > 0) {
-        crawlerUtil.log(`[VPN] 현재 열린 창 목록: ${windows.join(' / ')}`);
-      }
-    }
-
+    let focusOk = await this.VPN창활성화();
     let lookupFailCount = 0;
 
     for (let i = 0; i < MAX_TRY; i++) {
@@ -454,8 +484,8 @@ class VpnService {
       // 재시도 간격을 점점 늘려 프로그램이 이전 요청을 마칠 시간을 준다.
       await crawlerUtil.delay(Math.min(2000 + i * 1000, 8000));
 
-      // 중간에 다른 창이 포커스를 가져갔을 수 있으므로 주기적으로 다시 올린다.
-      if (i % 3 === 2) await focusVpnWindow();
+      // IP 조회 중에 다른 창이 포커스를 가져갔을 수 있으므로 매번 다시 올린다.
+      focusOk = await this.VPN창활성화(true);
     }
 
     // 한 번도 IP 를 읽지 못했다면 핫키가 아니라 회선 쪽 문제다. 엉뚱한 곳을
@@ -463,6 +493,12 @@ class VpnService {
     if (lookupFailCount >= MAX_TRY) {
       crawlerUtil.log(
         '현재 IP를 끝까지 읽지 못했습니다. 인터넷 연결이 불안정한지 확인해주세요. (유선 연결을 권장합니다)',
+      );
+    } else if (!focusOk) {
+      // 핫키 설정을 의심하게 만들면 안 된다. 창을 앞으로 못 올린 게 먼저다.
+      crawlerUtil.log(
+        '아이피 변경 프로그램 창을 끝까지 활성화하지 못해 핫키가 전달되지 않았습니다. ' +
+          '프로그램 창이 트레이에만 있지 않은지, 그리고 SHS_Traffic 과 권한이 같은지 확인해주세요.',
       );
     } else {
       crawlerUtil.log(
