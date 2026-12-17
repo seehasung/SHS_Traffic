@@ -56,8 +56,25 @@ interface DwellParams {
 }
 
 /** 쇼핑 목록의 다음 페이지 버튼. PC 와 모바일(msearch)이 다르다. */
-const getNextPageSelector = (isPc: boolean) =>
-  isPc ? '[class*="pagination_btn_page"].active +a' : '*[class*=paginator] a[class*=active] + *';
+/**
+ * 다음 페이지로 가는 요소 후보. 앞에서부터 먼저 찾아지는 것을 쓴다.
+ *
+ * 현재 페이지는 링크가 아니라서(PC 는 span) 바로 옆 번호 링크를 누르는 게 기본이다.
+ * PC 는 번호 10개짜리 창이 밀리면서 현재 페이지를 늘 5번째에 두므로(6페이지면 2~11)
+ * 오른쪽 번호가 떨어지지 않는다. 결과가 짧아 마지막 페이지에 닿았을 때만 옆 번호가 없다.
+ * 그때는 "다음"(모바일은 "다음리스트") 버튼으로 넘어가되, 비활성 버튼은 제외해서
+ * 더 갈 곳이 없으면 아무것도 찾지 못하게 한다.
+ */
+const getNextPageSelectors = (isPc: boolean): string[] =>
+  isPc
+    ? [
+        '[class*="pagination_btn_page"].active + a[class*="pagination_btn_page"]',
+        'a[class*="pagination_next"]:not([class*="disabled"])',
+      ]
+    : [
+        '*[class*=paginator] a[class*=paginator_active] + a',
+        '*[class*=paginator] button[class*=paginator_btn_next]:not([class*=paginator_disabled])',
+      ];
 
 /**
  * 링크 요소에서 상품번호를 꺼낸다. (브라우저 안에서 실행되므로 바깥 변수를 쓰면 안 된다)
@@ -124,19 +141,57 @@ class KnowledgeService {
   }
 
   /** 쇼핑(가격비교·플러스스토어) 화면 안의 검색창에서 다시 검색한다. */
+  /** 주소가 쇼핑 검색 결과 화면인지. 쇼핑 홈(/home)은 결과 화면이 아니다. */
+  private _isShoppingSearchResultUrl(url: string | undefined): boolean {
+    if (!url) return false;
+    try {
+      const parsed = new URL(url);
+      if (!/(^|\.)shopping\.naver\.com$/.test(parsed.hostname)) return false;
+      return parsed.pathname.includes('/search') && !!parsed.searchParams.get('query');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 쇼핑 화면 안에서 키워드를 다시 검색한다.
+   *
+   * 가격비교2·+스토어는 네이버 메인에서 서비스 이름을 검색해 들어오기 때문에 도착 지점이
+   * 쇼핑 "홈"이고, 여기서 실제 키워드를 한 번 더 검색해야 결과 목록이 나온다.
+   * 검색창을 못 찾거나 눌러도 이동하지 않으면 그 뒤 단계가 통째로 헛돌므로,
+   * 이동 여부를 확인하고 안 됐으면 검색 주소로 직접 들어간다.
+   */
   private async _searchResultKeyword(page: Page, keyword: string) {
     crawlerUtil.log(`"${keyword}" 검색`);
-    const searchInputSelector = '[class*="searchInput_has_keyword"] input,#input_text';
-    const searchInput = await page.$(searchInputSelector);
-    await crawlerUtil.clickByElemHandle(page, searchInput);
-    await crawlerUtil.waitRandom(page, 1, 2);
-    await crawlerUtil.clickByElemHandle(page, searchInput);
-    await page.type(searchInputSelector, keyword, { delay: 100 });
-    await page.keyboard.press('Enter');
-    await crawlerUtil.waitRandom(page, 1, 2);
-    await crawlerUtil.clickByElemHandle(page, searchInput);
-    const searchBtn = await page.$('[class*="searchInput_button_search"]');
-    await crawlerUtil.clickByElemHandle(page, searchBtn);
+    const searchInputSelector =
+      '[class*="searchInput_has_keyword"] input,#input_text,input[name=query],input[type=search]';
+
+    try {
+      const searchInput = await page.$(searchInputSelector);
+      if (searchInput) {
+        await crawlerUtil.clickByElemHandle(page, searchInput);
+        await crawlerUtil.waitRandom(page, 1, 2);
+        await crawlerUtil.clickByElemHandle(page, searchInput);
+        await page.type(searchInputSelector, keyword, { delay: 100 });
+        await page.keyboard.press('Enter');
+        await crawlerUtil.waitRandom(page, 1, 2);
+        const searchBtn = await page.$('[class*="searchInput_button_search"]');
+        if (searchBtn) await crawlerUtil.clickByElemHandle(page, searchBtn);
+      } else {
+        crawlerUtil.log('쇼핑 화면에서 검색창을 찾지 못했습니다.');
+      }
+    } catch (e: any) {
+      crawlerUtil.log(`검색창에 키워드를 넣는 중 문제가 발생했습니다: ${e.message}`);
+    }
+
+    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+    if (this._isShoppingSearchResultUrl(page.url())) return;
+
+    const isMobilePage = page.url().includes('msearch');
+    const base = isMobilePage ? NAVER_URL.SHOPPING_SEARCH_MAIN_MOBILE : NAVER_URL.SHOPPING_SEARCH_MAIN;
+    const fallbackUrl = `${base}/search/all?query=${encodeURIComponent(keyword)}`;
+    crawlerUtil.log(`검색창으로 결과 화면에 가지 못했습니다(현재: ${page.url()}). 검색 주소로 직접 들어갑니다.`);
+    await crawlerUtil.goto(page, fallbackUrl);
   }
 
   // ──────────────── 상품번호·순위 읽기 ────────────────
@@ -254,23 +309,35 @@ class KnowledgeService {
 
   // ──────────────── 페이지 넘기기 ────────────────
 
+  /** 지금 화면에서 쓸 수 있는 "다음 페이지" 셀렉터. 없으면 null(= 마지막 페이지). */
+  private async _findNextPageSelector(page: Page | undefined): Promise<string | null> {
+    if (!page) return null;
+    const isPc = !page.url().includes('msearch');
+    for (const selector of getNextPageSelectors(isPc)) {
+      const element = await page.$(selector).catch(() => null);
+      if (element) return selector;
+    }
+    return null;
+  }
+
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
     try {
       await crawlerUtil.waitRandom(page, 1, 2);
 
       const isPc = page.url().includes('msearch') ? false : true;
-      const nextPageSelector = getNextPageSelector(isPc);
 
       await crawlerUtil.waitRandom(page, 2, 3);
+      const nextPageSelector = await this._findNextPageSelector(page);
+      if (!nextPageSelector) throw new Error('다음 페이지 버튼이 없습니다. 마지막 페이지로 보입니다.');
+
       await crawlerUtil.clickBySelector(page, nextPageSelector);
-      crawlerUtil.log('다음페이지 버튼 클릭');
+      crawlerUtil.log(`다음페이지 버튼 클릭 (${nextPageSelector})`);
       await crawlerUtil.waitRandom(page, 2, 3);
       if (!isPc) {
         await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 });
       }
-    } catch (e) {
-      crawlerUtil.log('다음페이지 버튼 클릭 실패');
-      console.error(e);
+    } catch (e: any) {
+      crawlerUtil.log(`다음페이지 버튼 클릭 실패: ${e?.message ?? e}`);
       await this.assertNotLoginRedirectBeforeProductClick(page, 'shoppingListNextPage');
       throw e;
     }
@@ -556,8 +623,8 @@ class KnowledgeService {
       try {
         await this._searchResultKeyword(shoppingResultPage, keyword);
         await crawlerUtil.waitTillHTMLRendered(shoppingResultPage);
-      } catch (e) {
-        console.error(e);
+      } catch (e: any) {
+        crawlerUtil.log(`쇼핑 화면에서 키워드 재검색에 실패했습니다: ${e?.message ?? e}`);
       }
     }
 
@@ -605,8 +672,8 @@ class KnowledgeService {
       try {
         await this._searchResultKeyword(shoppingResultPage!, keyword);
         await crawlerUtil.waitTillHTMLRendered(shoppingResultPage!);
-      } catch (e) {
-        console.error(e);
+      } catch (e: any) {
+        crawlerUtil.log(`플러스스토어에서 키워드 재검색에 실패했습니다: ${e?.message ?? e}`);
       }
       await crawlerUtil.waitTillHTMLRendered(shoppingResultPage!);
 
@@ -711,6 +778,12 @@ class KnowledgeService {
       );
       const isFoundTarget = !!itemElement;
 
+      // 상품 목록 자체가 없으면 결과 화면이 아니다. 다음 페이지 버튼도 당연히 없으니 여기서 끝낸다.
+      if (items.length === 0) {
+        crawlerUtil.log(`상품 목록이 보이지 않습니다. 결과 화면이 아닌 것 같습니다. (현재: ${shoppingResultPage?.url()})`);
+        return { shoppingResultPage };
+      }
+
       // 상품 못찾음 -> 다음페이지
       if (!isFoundTarget) {
         crawlerUtil.log('상품을 찾지 못해서 다음 페이지로 넘어가겠습니다.');
@@ -722,9 +795,8 @@ class KnowledgeService {
           // (일시적인 클릭·이동 실패, 접속 제한처럼 상품이 하나도 안 보이는 화면은 싣지 않는다
           //  → 키워드가 잘못 자동 OFF 되지 않는다)
           if (e && typeof e === 'object' && !isProductDestinationFailure(e) && items.length > 0) {
-            const isPcList = !shoppingResultPage?.url().includes('msearch');
-            const nextButton = await shoppingResultPage?.$(getNextPageSelector(isPcList)).catch(() => undefined);
-            if (nextButton === null) {
+            const nextPageSelector = await this._findNextPageSelector(shoppingResultPage).catch(() => null);
+            if (!nextPageSelector) {
               e.failedSearchInfo = { pagesScanned, reason: `${pagesScanned}페이지에서 다음 페이지 없음` } as FailedSearchInfo;
             }
           }
