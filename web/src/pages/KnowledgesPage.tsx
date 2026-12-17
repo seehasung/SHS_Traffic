@@ -128,14 +128,26 @@ export default function KnowledgesPage({ isAdmin = true }: { isAdmin?: boolean }
     return workers.find((w) => w.assignedGroupNames.includes(groupName));
   }, [workers]);
 
+  // 서버가 워커에게 실제로 내려보내는 기준과 똑같이 센다(배정 그룹 + 워커 모드 + 활성).
+  // 그룹이 하나도 배정되지 않은 워커에게는 서버가 빈 목록을 보내므로 0 이다.
   const productCountByWorker = useMemo(() => {
     const counts = new Map<string, number>();
     for (const w of workers) {
       if (w.assignedGroupNames.length === 0) {
-        counts.set(w.id, allKnowledges.length);
-      } else {
-        counts.set(w.id, allKnowledges.filter((k) => k.groupName && w.assignedGroupNames.includes(k.groupName)).length);
+        counts.set(w.id, 0);
+        continue;
       }
+      const workerMode = w.mode ?? 'shopping';
+      counts.set(
+        w.id,
+        allKnowledges.filter(
+          (k) =>
+            (k.isActive ?? true) &&
+            (k.mode ?? 'shopping') === workerMode &&
+            k.groupName &&
+            w.assignedGroupNames.includes(k.groupName),
+        ).length,
+      );
     }
     return counts;
   }, [workers, allKnowledges]);

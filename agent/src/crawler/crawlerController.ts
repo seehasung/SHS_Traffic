@@ -1,5 +1,5 @@
 import type { Browser, Page } from 'puppeteer-core';
-import { sample, random, shuffle } from 'lodash';
+import { sample, shuffle } from 'lodash';
 import { crawlerUtil, type LogFn } from './utils/crawlerUtil';
 import { crawlerService } from './services/crawlerService';
 import { imitateService } from './services/imitateService';
@@ -135,13 +135,6 @@ class CrawlerController {
     if (setting?.pageType === 'random') (setting as any).pageType = sample(['pc', 'mobile']);
   }
 
-  /** 상위로직을 몇번 실행해야하는지를 결정한다. 운영환경 18~20회, 개발환경 1~3회. */
-  private getRandomCount(): number {
-    const isDevelopment = process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development';
-    if (isDevelopment) return random(1, 3, false);
-    return random(18, 20, false);
-  }
-
   /** 테더링 방식인데 휴대폰이 연결돼 있지 않으면 그 회차를 진행하지 않는다. */
   private async validateUsbTethering(setting: Partial<Settings>) {
     if (setting.ipChangeType !== 'phone') return;
@@ -208,9 +201,12 @@ class CrawlerController {
     // 이 사이클의 모든 회차와 공통로직에 그대로 쓰인다(다음 사이클에서 다시 뽑는다).
     const setting: Settings = { ...settings };
 
-    const randomCount = activeKnowledges.length > 0 ? this.getRandomCount() : 0;
+    // 배정된 키워드를 무작위 순서로 섞어 한 바퀴 돈다. 이 한 바퀴가 곧 한 사이클이다.
+    // 다음 사이클에서 다시 섞으므로 순서는 매번 달라지지만 빠지는 키워드는 없다.
+    const roundQueue = shuffle(activeKnowledges);
+    const randomCount = roundQueue.length;
     if (randomCount > 0) {
-      logFn(`\n총 "${randomCount}"번 상위로직을 실행하겠습니다.\n`);
+      logFn(`\n배정된 키워드 "${randomCount}"개를 무작위 순서로 한 번씩 실행하겠습니다.\n`);
     }
 
     let randomItem: Knowledge | undefined;
@@ -221,16 +217,17 @@ class CrawlerController {
     while (completedCount < randomCount) {
       if (shouldStop()) return;
 
-      // 로그인 전환으로 재시도하는 중이 아니면 새 키워드를 무작위로 뽑는다
+      // 로그인 전환으로 재시도하는 중이 아니면 섞어둔 순서에서 다음 키워드를 꺼낸다.
+      // completedCount 는 한 키워드를 끝냈을 때만 올라가므로 재시도 중에는 같은 키워드가 유지된다.
       if (loginRedirectStreak === 0) {
-        randomItem = sample(activeKnowledges);
+        randomItem = roundQueue[completedCount];
         searchContext = {};
         this.setPageType(setting);
       }
       const item = randomItem!;
 
       const modeLabel = (item.mode ?? 'shopping') === 'blog' ? '블로그 ' : '';
-      logFn(`\n[${completedCount + 1}번째 ${modeLabel}상위로직 실행] ${item.keyword}, ${item.itemName}, ${item.purchaseName || ''}\n`);
+      logFn(`\n[${completedCount + 1}/${randomCount} ${modeLabel}상위로직 실행] ${item.keyword}, ${item.itemName}, ${item.purchaseName || ''}\n`);
 
       try {
         await this._startTopExposureLogic(setting, item, naverAccounts, progressCount, searchContext, shouldStop);
