@@ -777,10 +777,12 @@ export interface ReportConfig {
   chatName: string;
   /** 자동 발송을 켠 시각(ms). 꺼져 있으면 0. 켠 뒤에 돌아오는 9시부터 자동 발송한다. */
   enabledAt: number;
+  /** 워커가 멈췄을 때 바로 알릴지. 일일 리포트와 달리 켜 두는 게 기본이다. */
+  alertEnabled: boolean;
 }
 
 const REPORT_CONFIG_KEY = 'report';
-const EMPTY_REPORT_CONFIG: ReportConfig = { enabled: false, botToken: '', botUsername: '', chatId: '', chatName: '', enabledAt: 0 };
+const EMPTY_REPORT_CONFIG: ReportConfig = { enabled: false, botToken: '', botUsername: '', chatId: '', chatName: '', enabledAt: 0, alertEnabled: true };
 
 export const reportConfigRepo = {
   get(): ReportConfig {
@@ -795,6 +797,8 @@ export const reportConfigRepo = {
         chatId: typeof parsed.chatId === 'string' ? parsed.chatId : '',
         chatName: typeof parsed.chatName === 'string' ? parsed.chatName : '',
         enabledAt: typeof parsed.enabledAt === 'number' ? parsed.enabledAt : 0,
+        // 예전에 저장된 설정에는 이 항목이 없다. 그때는 켜진 것으로 본다.
+        alertEnabled: parsed.alertEnabled !== false,
       };
     } catch {
       return { ...EMPTY_REPORT_CONFIG };

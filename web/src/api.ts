@@ -218,6 +218,7 @@ export const api = {
     state: () => call<ReportState>('GET', API.reportConfig),
     saveToken: (botToken: string) => call<ReportState>('PUT', API.reportConfig, { botToken }),
     setEnabled: (enabled: boolean) => call<ReportState>('PUT', API.reportConfig, { enabled }),
+    setAlertEnabled: (alertEnabled: boolean) => call<ReportState>('PUT', API.reportConfig, { alertEnabled }),
     disconnect: () => call<ReportState>('PUT', API.reportConfig, { disconnect: true }),
     detectChat: () => call<ReportState>('POST', API.reportDetectChat),
     test: () => call<{ ok: true }>('POST', API.reportTest),

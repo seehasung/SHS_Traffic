@@ -24,6 +24,7 @@ import type { SessionPayload } from './auth';
 import { keywordGroupsRepo, knowledgesRepo, naverAccountsRepo, settingsRepo, logsRepo, workersRepo, productsRepo, workerLogsRepo, failedKeywordsRepo, rankChecksRepo, cafeEntriesRepo, crankGroupsRepo, crankKnowledgesRepo, crankChecksRepo, reportConfigRepo, reportRunsRepo, cleanupDatabase } from './repos';
 import { buildDailyPreview, reportConfigView, sendDailyReport, startReportScheduler, yesterdayKey } from './report/service';
 import { findRecentChat, getBotUsername, looksLikeBotToken, sendHtmlMessage } from './report/telegram';
+import { clearWorkerAlerts, markManualStop, noteWorkerDisconnected, noteWorkerRunning, noteWorkerStopped, recordWorkerLog } from './report/workerAlert';
 import { isValidDateKey, kstDateKey } from './report/kst';
 import { runner } from './runner';
 import { staticWebDir } from './paths';
@@ -290,6 +291,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return res.status(400).json({ error: 'WORKER_OFFLINE' });
     }
+    // 사람이 누른 정지다. 곧 이어질 작업 중단을 고장으로 알리지 않는다.
+    markManualStop(req.params.id);
     const msg: ServerToWorkerMessage = { type: 'command:stop' };
     ws.send(JSON.stringify(msg));
     res.json({ ok: true });
@@ -690,6 +693,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         next.botToken = token;
         next.botUsername = username;
       }
+      if (typeof body.alertEnabled === 'boolean' && body.disconnect !== true) {
+        next.alertEnabled = body.alertEnabled;
+      }
       if (typeof body.enabled === 'boolean' && body.disconnect !== true) {
         if (body.enabled && (!next.botToken || !next.chatId)) {
           return res.status(400).json({ error: '먼저 텔레그램 연결을 마쳐 주세요.' });
@@ -893,9 +899,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
         if (msg.type === 'worker:heartbeat') {
           const worker = workersRepo.list().find((w) => w.id === authenticatedWorkerId);
+          const workerName = worker?.name ?? 'Unknown';
+          const prev = workerStatuses.get(authenticatedWorkerId);
           const status: WorkerStatus = {
             workerId: authenticatedWorkerId,
-            workerName: worker?.name ?? 'Unknown',
+            workerName,
             connectionStatus: 'online',
             ipAddress: msg.ipAddress,
             cpuUsage: msg.cpuUsage,
@@ -909,6 +917,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           };
           workerStatuses.set(authenticatedWorkerId, status);
           broadcastDashboard({ type: 'worker:status', status });
+
+          // 작업이 돌다가 멈췄는지(=중단), 멈춰 있다 다시 돌기 시작했는지(=복구) 본다.
+          // 하트비트는 연결이 살아 있을 때만 오므로, 여기서 잡히는 건 "작업만 멈춘" 경우다.
+          if (prev?.runnerStatus === 'running' && msg.runnerStatus === 'idle') {
+            noteWorkerStopped(authenticatedWorkerId, workerName);
+          } else if (msg.runnerStatus === 'running') {
+            noteWorkerRunning(authenticatedWorkerId, workerName);
+          }
         }
 
         if (msg.type === 'worker:log') {
@@ -916,6 +932,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           const workerName = worker?.name ?? 'Unknown';
           const entry = logsRepo.append(`[워커:${authenticatedWorkerId}] ${msg.message}`, msg.level, 0);
           workerLogsRepo.append(authenticatedWorkerId, workerName, msg.message, msg.level);
+          // 중단 알림에 붙일 사유는 멈추기 직전에 찍힌 오류 로그에서 가져온다.
+          recordWorkerLog(authenticatedWorkerId, msg.level, msg.message);
           broadcastDashboard({ type: 'log', entry });
           broadcastDashboard({
             type: 'worker:log',
@@ -1029,6 +1047,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         }
 
         if (msg.type === 'worker:request-stop') {
+          // 워커 화면에서 사람이 누른 정지다. 고장으로 알리지 않는다.
+          markManualStop(authenticatedWorkerId);
           const ws = workerSockets.get(authenticatedWorkerId);
           if (ws && ws.readyState === WebSocket.OPEN) {
             const cmd: ServerToWorkerMessage = { type: 'command:stop' };
@@ -1043,14 +1063,18 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     socket.on('close', (code, reason) => {
       console.log(`[Worker WS] 소켓 닫힘 workerId=${authenticatedWorkerId ?? '(미인증)'} code=${code} reason=${reason?.toString?.() ?? ''}`);
       if (authenticatedWorkerId) {
+        // 같은 워커가 새 소켓으로 다시 붙어 옛 소켓만 닫힌 경우라면 끊긴 게 아니다.
+        const isCurrentSocket = workerSockets.get(authenticatedWorkerId) === socket;
         const existing = workerStatuses.get(authenticatedWorkerId);
-        if (existing) {
+        if (existing && isCurrentSocket) {
+          const runnerStatusBefore = existing.runnerStatus;
           existing.connectionStatus = 'offline';
           existing.runnerStatus = 'idle';
           workerStatuses.set(authenticatedWorkerId, existing);
           broadcastDashboard({ type: 'worker:status', status: existing });
+          noteWorkerDisconnected(authenticatedWorkerId, existing.workerName, runnerStatusBefore);
         }
-        if (workerSockets.get(authenticatedWorkerId) === socket) {
+        if (isCurrentSocket) {
           workerSockets.delete(authenticatedWorkerId);
         }
       }
@@ -1084,10 +1108,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         status.lastHeartbeat &&
         now - status.lastHeartbeat > 45000
       ) {
+        const runnerStatusBefore = status.runnerStatus;
         status.connectionStatus = 'offline';
         status.runnerStatus = 'idle';
         workerStatuses.set(workerId, status);
         broadcastDashboard({ type: 'worker:status', status });
+        // PC 전원이 끊기거나 멈춰버린 경우는 소켓 close 가 오지 않는다. 여기서만 잡힌다.
+        noteWorkerDisconnected(workerId, status.workerName, runnerStatusBefore);
 
         // stale socket 도 정리해서 다음 재연결을 깨끗하게.
         const sock = workerSockets.get(workerId);
@@ -1117,6 +1144,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       new Promise<void>((resolve) => {
         clearInterval(wsPingInterval);
         clearInterval(staleInterval);
+        clearWorkerAlerts();
         reportScheduler.stop();
         wss.close();
         wssWorker.close();

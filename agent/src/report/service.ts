@@ -54,6 +54,7 @@ export function reportConfigView(now = Date.now()): ReportConfigView {
     chatName: config.chatName,
     dailySendTime: `${pad2(DAILY_SEND_HOUR)}:00`,
     nextAutoSend: next === null ? null : `${shortDateLabel(kstDateKey(next))} ${pad2(DAILY_SEND_HOUR)}:00`,
+    alertEnabled: config.alertEnabled,
   };
 }
 

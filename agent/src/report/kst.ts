@@ -35,6 +35,14 @@ export function shortDateLabel(dateKey: string): string {
   return `${Number(m)}/${Number(d)}(${kstWeekday(dateKey)})`;
 }
 
+/** "12/15(화) 22:31" 형태. 알림에 찍는 시각. */
+export function kstTimeLabel(ms: number): string {
+  const kst = new Date(ms + KST_OFFSET_MS);
+  const hh = String(kst.getUTCHours()).padStart(2, '0');
+  const mm = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${shortDateLabel(kstDateKey(ms))} ${hh}:${mm}`;
+}
+
 /** "YYYY-MM-DD" 형식이고 실제로 있는 날짜인지. */
 export function isValidDateKey(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

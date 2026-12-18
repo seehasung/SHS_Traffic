@@ -107,6 +107,10 @@ export default function ReportPage() {
     setState(await api.report.setEnabled(enabled));
   }, enabled ? '자동 발송을 켰습니다' : '자동 발송을 껐습니다');
 
+  const toggleAlert = (alertEnabled: boolean) => run('alert', async () => {
+    setState(await api.report.setAlertEnabled(alertEnabled));
+  }, alertEnabled ? '중단 알림을 켰습니다' : '중단 알림을 껐습니다');
+
   const loadPreview = () => run('preview', async () => { setPreview(await api.report.preview(date)); });
 
   const sendNow = () => {
@@ -206,9 +210,29 @@ export default function ReportPage() {
         </Text>
       </Box>
 
-      {/* ── 3. 미리보기 · 지금 발송 ── */}
+      {/* ── 3. 워커 중단 알림 ── */}
       <Box borderWidth="1px" borderRadius="lg" p={5}>
-        <Heading size="sm" mb={3}>3. 미리보기 · 지금 발송</Heading>
+        <Heading size="sm" mb={3}>3. 워커 중단 알림</Heading>
+        <HStack spacing={4}>
+          <Switch
+            isChecked={config.alertEnabled}
+            isDisabled={!connected || busy === 'alert'}
+            onChange={(e) => toggleAlert(e.target.checked)}
+          />
+          <Text fontSize="sm">
+            작업 중이던 워커가 멈추면 <b>어느 PC가 무슨 이유로</b> 멈췄는지 바로 보냅니다. 다시 작업을 시작하면 복구도 알립니다.
+          </Text>
+        </HStack>
+        <Text fontSize="sm" color="gray.600" mt={2}>
+          {connected
+            ? '연결 끊김(PC 꺼짐·인터넷 끊김)은 1분 뒤에도 돌아오지 않을 때만 알립니다. 관리자가 직접 누른 정지는 알리지 않습니다.'
+            : '텔레그램 연결을 마치면 켤 수 있습니다.'}
+        </Text>
+      </Box>
+
+      {/* ── 4. 미리보기 · 지금 발송 ── */}
+      <Box borderWidth="1px" borderRadius="lg" p={5}>
+        <Heading size="sm" mb={3}>4. 미리보기 · 지금 발송</Heading>
         <HStack flexWrap="wrap" mb={3}>
           <Input
             type="date"
@@ -258,7 +282,7 @@ export default function ReportPage() {
 
       {/* ── 4. 발송 기록 ── */}
       <Box borderWidth="1px" borderRadius="lg" p={5}>
-        <Heading size="sm" mb={3}>4. 발송 기록</Heading>
+        <Heading size="sm" mb={3}>5. 발송 기록</Heading>
         {state.runs.some((r) => r.status === 'failed') && (
           <Alert status="info" fontSize="sm" mb={3} borderRadius="md">
             <AlertIcon />

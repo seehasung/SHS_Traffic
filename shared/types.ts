@@ -334,6 +334,8 @@ export interface ReportConfigView {
   dailySendTime: string;
   /** 다음 자동 발송 예정, 예: "12/17(목) 09:00". 꺼져 있으면 null. */
   nextAutoSend: string | null;
+  /** 워커가 멈췄을 때 바로 알릴지. */
+  alertEnabled: boolean;
 }
 
 /** 리포트 발송 기록 한 줄. */
