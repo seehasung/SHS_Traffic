@@ -438,7 +438,6 @@ class KnowledgeService {
       .catch(() => null);
   }
 
-  /** 목록이 실제로 바뀔 때까지 기다린다. 바뀌면 true. */
   /**
    * 페이지가 진짜 넘어갔는지.
    *
@@ -470,6 +469,53 @@ class KnowledgeService {
     };
   }
 
+  /** 로그에 찍을 현재 상태 한 줄. 왜 안 넘어가는지 눈으로 보려고 쓴다. */
+  private async _describePageState(page: Page): Promise<string> {
+    const state = await this._readPageTurnState(page);
+    return (
+      `주소쪽 페이지=${state.pagingIndex ?? '없음'}, 화면쪽 페이지=${state.activePage ?? '못읽음'}, ` +
+      `맨앞상품=${state.topIds.slice(0, 30) || '없음'}`
+    );
+  }
+
+  /**
+   * 버튼 후보 중 화면에 실제로 그려진 것을 고른다.
+   *
+   * 같은 셀렉터에 걸리는 요소가 여러 개면서 앞쪽 것이 숨어 있으면, 거기를 눌러 봐야 아무 일도
+   * 일어나지 않는다. 후보가 여럿이거나 보이는 게 없을 때는 무엇이 있었는지 로그로 남긴다.
+   */
+  private async _pickVisibleHandle(page: Page, selector: string): Promise<ElementHandle<Element> | null> {
+    const handles = await page.$$(selector).catch(() => [] as ElementHandle<Element>[]);
+    if (handles.length === 0) return null;
+
+    let picked: ElementHandle<Element> | null = null;
+    const notes: string[] = [];
+    for (const handle of handles) {
+      const box = await handle.boundingBox().catch(() => null);
+      const text = await handle.evaluate((el: any) => (el.textContent || '').trim().slice(0, 10)).catch(() => '');
+      const visible = !!box && box.width > 0 && box.height > 0;
+      notes.push(visible ? `"${text}"(${Math.round(box!.x)},${Math.round(box!.y)})` : `"${text}"(안보임)`);
+      if (visible && !picked) picked = handle;
+    }
+    if (handles.length > 1 || !picked) crawlerUtil.log(`[진단] 버튼 후보 ${handles.length}개: ${notes.join(' / ')}`);
+    return picked ?? handles[0];
+  }
+
+  /** 그 좌표에 실제로 무엇이 깔려 있는지. 떠 있는 배너가 클릭을 가로채는지 본다. */
+  private async _describeElementAt(page: Page, x: number, y: number): Promise<string> {
+    return await page
+      .evaluate(
+        ({ x, y }) => {
+          const el = document.elementFromPoint(x, y) as any;
+          if (!el) return '없음';
+          const cls = String(el.className?.baseVal ?? el.className ?? '').slice(0, 40);
+          return `${el.tagName.toLowerCase()}.${cls} "${(el.textContent || '').trim().slice(0, 10)}"`;
+        },
+        { x, y },
+      )
+      .catch(() => '확인 실패');
+  }
+
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
     try {
       await crawlerUtil.waitRandom(page, 1, 2);
@@ -486,21 +532,48 @@ class KnowledgeService {
       // 쇼핑 목록은 화면을 통째로 다시 받지 않고 주소와 목록만 갈아끼운다. 그래서 "이동 완료" 신호가
       // 오지 않고, 이동을 기다리면 1분을 버리고 실패한다. 눌러만 놓고 목록이 바뀌는지로 확인한다.
       //
-      // 마우스 클릭은 화면에 떠 있는 배너에 가로막히면 엉뚱한 곳을 누른다. 그래서 상품이
-      // 그대로면 요소를 직접 누르고, 그래도 안 되면 한 번 더 누른다.
+      // 수단마다 막히는 지점이 다르다. 마우스는 떠 있는 배너에 가로막히고, 요소 직접 누르기는
+      // 진짜 입력이 아니라고 무시당할 수 있다. 그래서 성격이 다른 방법을 차례로 시도하고,
+      // 실패하면 그 이유와 그때 화면 상태를 로그에 남긴다.
       const clickOnce = async (label: string, run: (handle: ElementHandle<Element>) => Promise<unknown>) => {
-        const handle = await page.$(nextPageSelector).catch(() => null);
-        if (!handle) return false;
+        const handle = await this._pickVisibleHandle(page, nextPageSelector);
+        if (!handle) {
+          crawlerUtil.log(`${nextPageNumber}페이지 버튼이 화면에 없습니다 (${label}).`);
+          return false;
+        }
         await handle.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
-        await crawlerUtil.delay(300);
-        await run(handle).catch(() => {});
+        await crawlerUtil.delay(400);
+        try {
+          await run(handle);
+        } catch (e: any) {
+          crawlerUtil.log(`${nextPageNumber}페이지 ${label} 실패: ${e?.message ?? e}`);
+          return false;
+        }
         crawlerUtil.log(`${nextPageNumber}페이지 버튼 클릭 (${label})`);
-        return await this._waitForPageTurn(page, before);
+        const turned = await this._waitForPageTurn(page, before);
+        if (!turned) crawlerUtil.log(`[진단] ${label} 뒤에도 그대로 → ${await this._describePageState(page)}`);
+        return turned;
       };
 
-      let turned = await clickOnce('마우스', (handle) => handle.click());
+      crawlerUtil.log(`[진단] 넘기기 전 → ${await this._describePageState(page)}`);
+
+      let turned = await clickOnce('마우스', async (handle) => {
+        const box = await handle.boundingBox();
+        if (box) {
+          const x = box.x + box.width / 2;
+          const y = box.y + box.height / 2;
+          crawlerUtil.log(`[진단] 누를 자리(${Math.round(x)},${Math.round(y)})에 깔린 요소: ${await this._describeElementAt(page, x, y)}`);
+        }
+        await handle.click();
+      });
+      // 키보드로 누르는 건 사람이 탭으로 이동해 엔터를 치는 것과 같다. 배너에 가려도 통한다.
+      if (!turned)
+        turned = await clickOnce('키보드 엔터', async (handle) => {
+          await handle.focus();
+          await crawlerUtil.delay(200);
+          await page.keyboard.press('Enter');
+        });
       if (!turned) turned = await clickOnce('요소 직접', (handle) => handle.evaluate((el: any) => el.click()));
-      if (!turned) turned = await clickOnce('한 번 더', (handle) => handle.click());
 
       // 눌러서 주소는 다음 페이지로 갔는데 상품만 그대로인 경우가 있다. 그때는 새로고침으로
       // 목록을 다시 받는다. 주소를 새로 치고 들어가는 게 아니라 지금 화면을 다시 받는 것이라
@@ -510,6 +583,7 @@ class KnowledgeService {
         await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 }).catch(() => {});
         await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
         turned = await this._waitForPageTurn(page, before, 5000);
+        if (!turned) crawlerUtil.log(`[진단] 새로고침 뒤에도 그대로 → ${await this._describePageState(page)}`);
       }
 
       if (!turned) throw new Error('다음 페이지를 눌러도 상품 목록이 바뀌지 않습니다.');
