@@ -147,8 +147,10 @@ function normalizeRankRow(r: RankCheck, productNames: Map<string, string>): Norm
       // 블로그: 워커가 여러 페이지를 통틀어 센 순번을 보낸다.
       rank = pos;
     } else {
+      // 쇼핑: 워커가 광고를 빼고 센 값이 있으면 그걸 쓰고,
+      // 없는 예전 기록만 "(페이지-1)×40 + 자리" 로 어림잡는다.
       const page = positiveInt(r.pageNumber) ?? 1;
-      rank = (page - 1) * SHOPPING_PAGE_SIZE + pos;
+      rank = positiveInt(r.rankAbsolute) ?? (page - 1) * SHOPPING_PAGE_SIZE + pos;
     }
   }
   const label = r.mode === 'blog'

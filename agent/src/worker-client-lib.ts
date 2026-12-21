@@ -564,7 +564,7 @@ export class WorkerClient extends EventEmitter {
     }
   }
 
-  private sendRankReport(info: { keyword: string; itemName: string; purchaseName?: string; groupName?: string; pageNumber: number; rankPosition: number; found?: boolean; mode?: 'shopping' | 'blog' }) {
+  private sendRankReport(info: { keyword: string; itemName: string; purchaseName?: string; groupName?: string; pageNumber: number; rankPosition: number; rankAbsolute?: number; found?: boolean; mode?: 'shopping' | 'blog' }) {
     if (this.ws?.readyState === WebSocket.OPEN && this.isAuthenticated) {
       try {
         const msg: WorkerMessage = {
@@ -577,6 +577,7 @@ export class WorkerClient extends EventEmitter {
           groupName: info.groupName,
           pageNumber: info.pageNumber,
           rankPosition: info.rankPosition,
+          rankAbsolute: info.rankAbsolute,
           found: info.found !== false,
         } as any;
         this.ws.send(JSON.stringify(msg));

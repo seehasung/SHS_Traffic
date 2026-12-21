@@ -120,6 +120,8 @@ export const DEFAULT_SETTINGS: Settings = {
   minWaitTime2: 180,
   maxWaitTime2: 250,
   keywordShuffleControlRole: 'N',
+  // 광고 상품은 누르지도, 순위로 세지도 않는다.
+  isIncludeAds: 'N',
 };
 
 /** 상품 관리용. */
@@ -304,10 +306,16 @@ export interface RankCheck {
   itemName: string;
   purchaseName?: string;
   groupName?: string;
-  /** 노출 순위 (data-ap-index-ori + 1). 미발견 시 null. */
+  /** 그 페이지 안에서의 노출 순위. 미발견 시 null. */
   rankPosition: number | null;
   /** 발견된 페이지 번호. 미발견 시 null. */
   pageNumber: number | null;
+  /**
+   * 광고를 빼고 1페이지부터 이어 센 전체 순위.
+   * 이 값을 보내기 전의 기록과, 광고 칸을 눌러 순위를 셀 수 없었던 기록에는 없다.
+   * 없을 때는 (페이지-1)×40 + 순위 로 어림잡는다.
+   */
+  rankAbsolute?: number | null;
   /** 발견 여부 */
   found: boolean;
   checkedAt: number;
@@ -316,6 +324,22 @@ export interface RankCheck {
   workerName?: string;
   /** 기록을 보낸 워커의 작업 모드. 없으면 쇼핑으로 본다. */
   mode?: 'shopping' | 'blog';
+}
+
+/** 쇼핑 검색 결과 한 페이지의 상품 수. 광고 제외 순위가 없는 기록을 어림잡을 때만 쓴다. */
+export const SHOPPING_PAGE_SIZE = 40;
+
+/**
+ * 기록 한 건의 전체 순위.
+ * 워커가 광고를 빼고 센 값이 있으면 그걸 쓰고, 없으면 페이지와 자리로 어림잡는다.
+ */
+export function totalRankOf(
+  check: Pick<RankCheck, 'rankAbsolute' | 'pageNumber' | 'rankPosition'>,
+): number | null {
+  if (check.rankAbsolute && check.rankAbsolute > 0) return check.rankAbsolute;
+  const position = check.rankPosition ?? 0;
+  if (position <= 0) return null;
+  return ((check.pageNumber ?? 1) - 1) * SHOPPING_PAGE_SIZE + position;
 }
 
 // ──────────────── 순위 추적 리포트 ────────────────

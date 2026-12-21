@@ -257,7 +257,7 @@ function SettingsForm({ mode, isAdmin }: { mode: SettingsMode; isAdmin: boolean 
             </Field>
 
             <Field label="광고상품 클릭">
-              <RadioGroup value={s.isIncludeAds ?? 'Y'} onChange={(v) => set('isIncludeAds', v as Settings['isIncludeAds'])}>
+              <RadioGroup value={s.isIncludeAds ?? 'N'} onChange={(v) => set('isIncludeAds', v as Settings['isIncludeAds'])}>
                 <HStack spacing={5}>
                   <Radio value="Y">광고상품 포함</Radio>
                   <Radio value="N">광고상품 미포함</Radio>

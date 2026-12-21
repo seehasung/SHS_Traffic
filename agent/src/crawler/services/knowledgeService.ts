@@ -16,7 +16,10 @@ import { selectRandomProductOptions } from './productOptionService';
 
 export interface RankInfo {
   pageNumber: number;
+  /** 그 페이지 안에서 몇 번째인지. */
   rankPosition: number;
+  /** 광고를 빼고 첫 페이지부터 이어 센 전체 순위. 셀 수 없었거나 블로그면 없다. */
+  rankAbsolute?: number;
 }
 
 export interface FailedSearchInfo {
@@ -36,6 +39,12 @@ export interface FindPagesResult {
 }
 
 interface FindTargetResult {
+  /** 이 목록에서 광고를 뺀 타겟의 자리(1부터). 못 찾았으면 없음. */
+  adExcludedIndex?: number;
+  /** 이 목록의 광고가 아닌 상품 수. 다음 페이지로 넘어갈 때 누적에 쓴다. */
+  nonAdCount?: number;
+  /** 이 목록에서 광고로 걸러낸 상품 수. 판정이 맞는지 로그로 확인하는 용도. */
+  adCount?: number;
   itemLinkElement?: ElementHandle<Element> | null;
   itemElement?: ElementHandle<Element>;
   itemTotalCount?: number;
@@ -65,6 +74,12 @@ interface DwellParams {
  * 그때는 "다음"(모바일은 "다음리스트") 버튼으로 넘어가되, 비활성 버튼은 제외해서
  * 더 갈 곳이 없으면 아무것도 찾지 못하게 한다.
  */
+/**
+ * 광고 상품을 눌러도 되는지. 설정을 비워 뒀으면 "누르지 않음"이다.
+ * (설정 화면의 기본 표시와 반드시 같아야 한다)
+ */
+const isIncludeAds = (setting: any): boolean => (setting?.isIncludeAds ?? 'N') === 'Y';
+
 const getNextPageSelectors = (isPc: boolean): string[] =>
   isPc
     ? [
@@ -217,9 +232,39 @@ class KnowledgeService {
     return await Promise.all(elementHandles?.map((x) => x.evaluate(extractProductNumberByHtmlElement)));
   }
 
+  /**
+   * 이 상품 칸이 광고인지.
+   *
+   * 네이버는 화면마다 광고 표시를 다르게 넣고 개편 때마다 바뀐다. 한 가지만 보면 놓치므로
+   * 알려진 신호를 모두 본다.
+   *  - 칸 자신이나 자식의 클래스에 adProduct
+   *  - 대표 링크의 상품 id 가 nad- 로 시작 (광고 지면에서 쓰는 번호)
+   *  - 대표 링크의 data-shp-contents-grp 가 ad (클래스 이름이 바뀌어도 남는 표시)
+   *  - 글자가 "광고" 하나뿐인 작은 표시(화면낭독기용 blind 포함)
+   *
+   * 링크 주소의 adcr 은 신호로 쓰지 않는다. 가격비교 목록은 일반 상품도 그 주소를 거쳐 나가므로
+   * 멀쩡한 상품이 전부 광고로 걸린다.
+   */
   async isAdvertiseProduct(productItemElementHandle: ElementHandle<Element>): Promise<boolean> {
-    const advertiseProductItemElementHandle = await productItemElementHandle.$('*[class*=adProduct]');
-    return !!advertiseProductItemElementHandle;
+    return await productItemElementHandle
+      .evaluate((el: any) => {
+        if (/adProduct/i.test(String(el.className || ''))) return true;
+        if (el.querySelector('*[class*=adProduct]')) return true;
+
+        // 칸 안에서 가장 먼저 나오는 상품 링크가 그 칸의 대표다(광고 칸은 썸네일 링크).
+        const mainLink = el.querySelector('a[data-shp-contents-id]');
+        const contentsId = mainLink?.getAttribute('data-shp-contents-id') || el.id || '';
+        if (String(contentsId).startsWith('nad-')) return true;
+        if (mainLink?.getAttribute('data-shp-contents-grp') === 'ad') return true;
+
+        // 글자를 직접 가진 가장 안쪽 요소만 본다. 상품명에 '광고'가 섞여 있어도 걸리지 않는다.
+        for (const node of Array.from(el.querySelectorAll('span, em, i, strong')) as any[]) {
+          if (node.children.length > 0) continue;
+          if ((node.textContent || '').trim() === '광고') return true;
+        }
+        return false;
+      })
+      .catch(() => false);
   }
 
   /**
@@ -262,8 +307,18 @@ class KnowledgeService {
     isIncludeAds: boolean,
     isPlus: boolean,
   ): Promise<FindTargetResult> {
+    // 광고 여부를 먼저 전부 구한다. 타겟 앞에 광고가 몇 개 있었는지 세야
+    // 광고를 뺀 순위를 매길 수 있다.
+    const adFlags = await Promise.all((items ?? []).map((item) => this.isAdvertiseProduct(item)));
+    const adCount = adFlags.filter(Boolean).length;
+    const nonAdCount = adFlags.length - adCount;
+
+    let nonAdSeen = 0;
     for (let i = 0; i < items?.length; i++) {
       const itemElement = items[i];
+      const isAdvertiseProduct = adFlags[i];
+      if (!isAdvertiseProduct) nonAdSeen++;
+
       let itemLinkSelector = !isMobile ? 'a[class*=link__]' : 'a[data-i]';
       itemLinkSelector = isPlus ? 'a[data-shp-contents-id]' : itemLinkSelector;
       let itemLinkElement = await itemElement?.$(itemLinkSelector);
@@ -272,7 +327,6 @@ class KnowledgeService {
 
       const dataI = await this.extractProductNumberByElementHandle(itemLinkElement);
       const isFindTarget = String(dataI) === String(targetProductNumber).trim();
-      const isAdvertiseProduct = await this.isAdvertiseProduct(itemElement);
 
       // 상품을 찾았고, 광고상품 클릭을 허용하지 않은 상태에서, 광고상품을 클릭하고자 하는 경우
       if (isFindTarget && !isIncludeAds && isAdvertiseProduct) {
@@ -286,10 +340,15 @@ class KnowledgeService {
         // 상품 상세페이지를 새창에서 열기
         await itemLinkElement?.evaluate((x: any) => x.setAttribute('target', '_blank'));
         const rankPosition = await this._readRankPosition(itemElement, String(targetProductNumber).trim(), i);
-        return { itemLinkElement, itemElement, itemTotalCount: items?.length, itemIndex: i + 1, rankPosition };
+        return {
+          itemLinkElement, itemElement, itemTotalCount: items?.length, itemIndex: i + 1, rankPosition,
+          // 광고를 눌러도 되는 설정이면 광고 칸이 타겟일 수 있다. 그때는 광고 제외 자리를 매길 수 없다.
+          adExcludedIndex: isAdvertiseProduct ? undefined : nonAdSeen,
+          nonAdCount, adCount,
+        };
       }
     }
-    return {};
+    return { nonAdCount, adCount };
   }
 
   /** 모바일 쇼핑 목록(msearch)의 상품 칸. 기본 셀렉터로 하나도 안 잡힐 때만 쓴다. */
@@ -691,9 +750,8 @@ class KnowledgeService {
 
         const itemsSelector = '*[class*=basicProductCard_basic_product_card]';
         const items = (await shoppingResultPage?.$$(itemsSelector)) ?? [];
-        const { itemLinkElement, itemElement, itemIndex, rankPosition } = await this.findTargetInProductList(
-          items, isMobile, itemName, setting?.isIncludeAds === 'Y', isPlus,
-        );
+        const { itemLinkElement, itemElement, itemIndex, rankPosition, adExcludedIndex } =
+          await this.findTargetInProductList(items, isMobile, itemName, isIncludeAds(setting), isPlus);
         const isFoundTarget = !!itemElement;
 
         // 상품 못찾음 -> 계속 스크롤
@@ -707,6 +765,8 @@ class KnowledgeService {
         plusFoundRankInfo = {
           pageNumber: 1,
           rankPosition: Number(itemRank) || rankPosition || itemIndex || 0,
+          // 플러스스토어는 한 목록을 늘려가므로 목록 안에서의 광고 제외 자리가 곧 전체 순위다.
+          rankAbsolute: adExcludedIndex ?? 0,
         };
 
         // 타겟 찾음 & 판매처 없음 (판매처가 지정된 경우 플러스스토어에서는 누르지 않고 계속 스크롤한다)
@@ -748,6 +808,9 @@ class KnowledgeService {
     //   다시 나오면 더 볼 페이지가 없는 것으로 보고 찾기를 끝낸다(끝없이 같은 페이지를 도는 것 방지).
     const seenLists = new Set<string>();
     let repeatedListStreak = 0;
+    // 앞 페이지들에서 지나온 "광고가 아닌 상품" 수. 광고를 뺀 전체 순위를 매기는 기준이다.
+    // 페이지마다 광고 개수가 달라서 "(페이지-1)×40" 같은 계산으로는 맞출 수 없다.
+    let nonAdSeenBefore = 0;
 
     for (let i = 0; i < MAX_PAGES; i++) {
       pagesScanned = i + 1;
@@ -773,9 +836,8 @@ class KnowledgeService {
         }
       }
 
-      const { itemLinkElement, itemElement, itemTotalCount, itemIndex, rankPosition } = await this.findTargetInProductList(
-        items, isMobile, itemName, setting?.isIncludeAds === 'Y', isPlus,
-      );
+      const { itemLinkElement, itemElement, itemTotalCount, itemIndex, rankPosition, adExcludedIndex, nonAdCount, adCount } =
+        await this.findTargetInProductList(items, isMobile, itemName, isIncludeAds(setting), isPlus);
       const isFoundTarget = !!itemElement;
 
       // 상품 목록 자체가 없으면 결과 화면이 아니다. 다음 페이지 버튼도 당연히 없으니 여기서 끝낸다.
@@ -784,8 +846,11 @@ class KnowledgeService {
         return { shoppingResultPage };
       }
 
+      if (adCount) crawlerUtil.log(`${pagesScanned}페이지: 상품 ${items.length}개 중 광고 ${adCount}개를 순위에서 뺐습니다.`);
+
       // 상품 못찾음 -> 다음페이지
       if (!isFoundTarget) {
+        nonAdSeenBefore += nonAdCount ?? items.length;
         crawlerUtil.log('상품을 찾지 못해서 다음 페이지로 넘어가겠습니다.');
         try {
           await this._clickNextPageInShoppingResultPage(shoppingResultPage!, setting);
@@ -809,7 +874,11 @@ class KnowledgeService {
       const rankInfo: RankInfo = {
         pageNumber: this._readPagingIndex(shoppingResultPage?.url()) ?? i + 1,
         rankPosition: rankPosition ?? itemIndex ?? 0,
+        rankAbsolute: adExcludedIndex ? nonAdSeenBefore + adExcludedIndex : 0,
       };
+      if (rankInfo.rankAbsolute) {
+        crawlerUtil.log(`[순위] 광고를 빼고 세면 전체 ${rankInfo.rankAbsolute}위입니다.`);
+      }
 
       // 타겟 찾음 & 판매처 없음
       if (isFoundTarget && !purchaseName) {

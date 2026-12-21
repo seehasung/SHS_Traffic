@@ -65,6 +65,8 @@ export interface RankReportInfo {
   groupName?: string;
   pageNumber: number;
   rankPosition: number;
+  /** 광고를 빼고 첫 페이지부터 이어 센 전체 순위. 셀 수 없었으면 0. */
+  rankAbsolute?: number;
   found?: boolean;
   /** 키워드의 작업 모드. 블로그 기록은 쇼핑 기록과 다른 메시지로 서버에 보낸다. */
   mode?: 'shopping' | 'blog';
@@ -488,6 +490,7 @@ class CrawlerController {
         groupName: knowledge.groupName,
         pageNumber: rankInfo.pageNumber,
         rankPosition: rankInfo.rankPosition,
+        rankAbsolute: rankInfo.rankAbsolute,
         mode: knowledge.mode === 'blog' ? 'blog' : 'shopping',
       });
     } catch (e) {

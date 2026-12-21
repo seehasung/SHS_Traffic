@@ -37,6 +37,7 @@ import {
 } from '@chakra-ui/react';
 import { FiChevronDown, FiChevronRight, FiTrash2, FiTrendingUp, FiTrendingDown, FiMinus, FiClock, FiMousePointer } from 'react-icons/fi';
 import type { RankCheck, Knowledge } from '@shared/types';
+import { totalRankOf } from '@shared/types';
 import { api } from '@/api';
 
 type TrendStatus = 'up' | 'down' | 'maintain' | null;
@@ -79,8 +80,9 @@ function getStartOfDay(date: Date): number {
 function computeTrend(todayRank?: RankCheck, yesterdayRank?: RankCheck): TrendStatus {
   if (!todayRank || !todayRank.found) return null;
   if (!yesterdayRank || !yesterdayRank.found) return null;
-  const prevTotal = ((yesterdayRank.pageNumber ?? 1) - 1) * 40 + (yesterdayRank.rankPosition ?? 0);
-  const currTotal = ((todayRank.pageNumber ?? 1) - 1) * 40 + (todayRank.rankPosition ?? 0);
+  const prevTotal = totalRankOf(yesterdayRank);
+  const currTotal = totalRankOf(todayRank);
+  if (prevTotal === null || currTotal === null) return null;
   const diff = prevTotal - currTotal;
   if (diff > 0) return 'up';
   if (diff < 0) return 'down';
@@ -90,10 +92,19 @@ function computeTrend(todayRank?: RankCheck, yesterdayRank?: RankCheck): TrendSt
 function RankBadge({ rank }: { rank?: RankCheck }) {
   if (!rank) return <Badge colorScheme="gray" fontSize="xs">미진행</Badge>;
   if (!rank.found) return <Badge colorScheme="orange" fontSize="xs">순위 밖</Badge>;
+  const total = totalRankOf(rank);
   return (
-    <Badge colorScheme="green" fontSize="sm" px={2} py={1} borderRadius="md">
-      {rank.pageNumber}페이지 {rank.rankPosition}번
-    </Badge>
+    <HStack spacing={1}>
+      <Badge colorScheme="green" fontSize="sm" px={2} py={1} borderRadius="md">
+        {rank.pageNumber}페이지 {rank.rankPosition}번
+      </Badge>
+      {total !== null && (
+        // 광고를 빼고 센 전체 순위. 예전 기록은 이 값이 없어 페이지로 어림잡은 값이다.
+        <Badge colorScheme={rank.rankAbsolute ? 'blue' : 'gray'} fontSize="sm" px={2} py={1} borderRadius="md">
+          총 {total}위{rank.rankAbsolute ? '' : '(추정)'}
+        </Badge>
+      )}
+    </HStack>
   );
 }
 
@@ -102,8 +113,9 @@ function TrendIndicator({ trend, current, previous }: { trend: TrendStatus; curr
   if (!previous) return null;
   if (!previous.found && current.found) return <Text as="span" color="red.500" fontWeight="bold" fontSize="sm">NEW</Text>;
   if (!previous.found || !current.found) return null;
-  const prevTotal = ((previous.pageNumber ?? 1) - 1) * 40 + (previous.rankPosition ?? 0);
-  const currTotal = ((current.pageNumber ?? 1) - 1) * 40 + (current.rankPosition ?? 0);
+  const prevTotal = totalRankOf(previous);
+  const currTotal = totalRankOf(current);
+  if (prevTotal === null || currTotal === null) return null;
   const diff = prevTotal - currTotal;
   if (diff > 0) return <HStack spacing={0}><Icon as={FiTrendingUp} color="red.500" boxSize={4} /><Text color="red.500" fontWeight="bold" fontSize="sm">▲ {diff}</Text></HStack>;
   if (diff < 0) return <HStack spacing={0}><Icon as={FiTrendingDown} color="blue.500" boxSize={4} /><Text color="blue.500" fontWeight="bold" fontSize="sm">▼ {Math.abs(diff)}</Text></HStack>;
@@ -116,9 +128,9 @@ function ProductRow({ group, onShowHistory, onShowClickHistory }: {
   onShowClickHistory: (itemName: string, keyword: string) => void;
 }) {
   const { isOpen, onToggle } = useDisclosure();
-  const trackedKeywords = group.keywords.filter((k) => k.rank?.found);
+  const trackedKeywords = group.keywords.filter((k) => k.rank?.found && totalRankOf(k.rank) !== null);
   const avgRank = trackedKeywords.length > 0
-    ? Math.round(trackedKeywords.reduce((s, k) => s + (((k.rank!.pageNumber ?? 1) - 1) * 40 + (k.rank!.rankPosition ?? 0)), 0) / trackedKeywords.length)
+    ? Math.round(trackedKeywords.reduce((s, k) => s + totalRankOf(k.rank!)!, 0) / trackedKeywords.length)
     : null;
   const totalClicks = group.keywords.reduce((s, k) => s + k.todayClicks, 0);
 

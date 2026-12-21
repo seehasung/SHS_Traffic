@@ -997,6 +997,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
             groupName: rm.groupName,
             rankPosition: rm.rankPosition ?? 0,
             pageNumber: rm.pageNumber ?? 0,
+            // 예전 워커는 이 값을 보내지 않는다. 그때는 비워 두고 화면에서 어림잡는다.
+            rankAbsolute: rm.rankAbsolute ?? null,
             found: rm.found !== false,
             checkedAt: Date.now(),
             workerId: authenticatedWorkerId,

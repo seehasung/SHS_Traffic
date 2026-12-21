@@ -510,6 +510,7 @@ function rowToRankCheck(r: any): RankCheck {
     groupName: r.group_name ?? undefined,
     rankPosition: r.rank_position ?? null,
     pageNumber: r.page_number ?? null,
+    rankAbsolute: r.rank_absolute ?? null,
     found: !!r.found,
     checkedAt: r.checked_at,
     workerId: r.worker_id ?? undefined,
@@ -549,11 +550,12 @@ export const rankChecksRepo = {
   },
   save(input: Omit<RankCheck, 'id'>): RankCheck {
     const result = db().prepare(
-      `INSERT INTO rank_checks(keyword, item_name, purchase_name, group_name, rank_position, page_number, found, checked_at, worker_id, worker_name, mode)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO rank_checks(keyword, item_name, purchase_name, group_name, rank_position, page_number, rank_absolute, found, checked_at, worker_id, worker_name, mode)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.keyword, input.itemName, input.purchaseName ?? null,
       input.groupName ?? null, input.rankPosition, input.pageNumber,
+      input.rankAbsolute || null,
       input.found ? 1 : 0, input.checkedAt,
       input.workerId ?? null, input.workerName ?? null, input.mode ?? 'shopping',
     );

@@ -299,4 +299,15 @@ function migrate(db: Database.Database) {
     `);
     db.prepare(`UPDATE schema_version SET version = 13`).run();
   }
+
+  const current14 = (db.prepare(`SELECT version FROM schema_version`).get() as { version: number }).version;
+  if (current14 < 14) {
+    // 광고를 뺀 전체 순위. 페이지마다 광고 개수가 달라 "(페이지-1)×40 + 순위" 로는 맞출 수 없어서
+    // 워커가 직접 센 값을 그대로 받는다. 이전 기록에는 없으므로 비어 있을 수 있다.
+    const cols = db.pragma(`table_info(rank_checks)`) as { name: string }[];
+    if (!cols.some((c) => c.name === 'rank_absolute')) {
+      db.exec(`ALTER TABLE rank_checks ADD COLUMN rank_absolute INTEGER DEFAULT NULL;`);
+    }
+    db.prepare(`UPDATE schema_version SET version = 14`).run();
+  }
 }
