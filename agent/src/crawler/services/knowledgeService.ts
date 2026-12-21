@@ -539,6 +539,79 @@ class KnowledgeService {
       .catch(() => '확인 실패');
   }
 
+  /** 광고가 아닌 상품을 아무거나 하나 골라 그 대표 링크를 돌려준다. 고를 게 없으면 없음. */
+  private async _pickRandomNonAdProductLink(
+    items: ElementHandle<Element>[],
+    isMobile: boolean,
+  ): Promise<ElementHandle<Element> | null> {
+    const shuffled = items.map((_, index) => index).sort(() => Math.random() - 0.5);
+    // 광고인지 보려면 화면에 물어봐야 해서 한 번에 다 보면 느리다. 몇 개만 보고 거기서 고른다.
+    for (const index of shuffled.slice(0, 10)) {
+      const item = items[index];
+      if (await this.isAdvertiseProduct(item)) continue;
+      const link =
+        (await item.$(isMobile ? 'a[data-i]' : 'a[class*=link__]')) ?? (await item.$('a[data-shp-contents-id]'));
+      if (link) return link;
+    }
+    return null;
+  }
+
+  /** 목록을 아무 높이로 몇 번 스크롤한다. 맨 아래까지 쭉 내리는 것보다 사람이 훑는 모양에 가깝다. */
+  private async _scrollAroundRandomly(page: Page, times = 3): Promise<void> {
+    for (let i = 0; i < times; i++) {
+      await page
+        .evaluate(() => {
+          const max = Math.max(0, document.body.scrollHeight - window.innerHeight);
+          window.scrollTo({ top: Math.floor(Math.random() * max), behavior: 'smooth' });
+        })
+        .catch(() => {});
+      await crawlerUtil.waitRandom(page, 1, 3).catch(() => {});
+    }
+  }
+
+  /**
+   * 다음 페이지로 넘어가기 전에 상품 하나를 구경하고 온다.
+   *
+   * 목록만 훑고 페이지만 넘기는 건 사람이 하는 모양이 아니다. 광고가 아닌 상품을 아무거나 하나
+   * 열어 잠깐 둘러보고 닫은 뒤, 목록을 여기저기 스크롤하다가 페이지를 넘긴다.
+   *
+   * 결과 화면은 손대지 않고 새 탭으로 연다. 같은 탭에서 들어갔다 나오면 목록 화면이 처음부터
+   * 다시 그려져서 페이지 넘기기가 또 안 먹는다.
+   *
+   * 구경은 덤이라 실패해도 페이지 넘기기는 그대로 간다. 그래서 여기서는 예외를 내지 않는다.
+   */
+  private async _browseRandomProductBeforePageTurn(
+    browser: Browser,
+    shoppingResultPage: Page,
+    items: ElementHandle<Element>[],
+    isMobile: boolean,
+  ): Promise<void> {
+    try {
+      const linkElement = await this._pickRandomNonAdProductLink(items, isMobile);
+      if (!linkElement) {
+        crawlerUtil.log('구경할 광고 아닌 상품을 고르지 못했습니다. 스크롤만 하고 넘기겠습니다.');
+      } else {
+        await linkElement.evaluate((el: any) => el.setAttribute('target', '_blank')).catch(() => {});
+        const detailPage = await crawlerUtil.getNewPageByClick({ browser, page: shoppingResultPage, linkElement });
+        if (!detailPage) {
+          crawlerUtil.log('상품 상세가 열리지 않았습니다. 그냥 진행하겠습니다.');
+        } else {
+          crawlerUtil.log('페이지를 넘기기 전에 상품 하나를 둘러보겠습니다.');
+          await detailPage.bringToFront().catch(() => {});
+          await crawlerUtil.waitTillHTMLRendered(detailPage).catch(() => {});
+          await crawlerUtil.autoScroll(detailPage, '', 250, 300, 4000).catch(() => {});
+          await crawlerUtil.waitRandom(detailPage, 3, 8).catch(() => {});
+          await detailPage.close().catch(() => {});
+          crawlerUtil.log('상품 구경을 마치고 목록으로 돌아왔습니다.');
+        }
+      }
+    } catch (e: any) {
+      crawlerUtil.log(`페이지 넘기기 전 상품 구경에 실패했습니다. 그냥 진행하겠습니다: ${e?.message ?? e}`);
+    }
+    await shoppingResultPage.bringToFront().catch(() => {});
+    await this._scrollAroundRandomly(shoppingResultPage);
+  }
+
   /**
    * 페이지를 넘기는 동안 막힌 통신만 모은다.
    *
@@ -1149,6 +1222,7 @@ class KnowledgeService {
       if (!isFoundTarget) {
         nonAdSeenBefore += nonAdCount ?? items.length;
         crawlerUtil.log('상품을 찾지 못해서 다음 페이지로 넘어가겠습니다.');
+        await this._browseRandomProductBeforePageTurn(browser, shoppingResultPage!, items, isMobile);
         try {
           await this._clickNextPageInShoppingResultPage(shoppingResultPage!, setting);
         } catch (e: any) {
