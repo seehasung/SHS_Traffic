@@ -379,6 +379,58 @@ class KnowledgeService {
     return null;
   }
 
+  /**
+   * 지금 목록 맨 앞 상품 몇 개의 번호. 페이지가 실제로 넘어갔는지 보는 데만 쓴다.
+   * 목록 영역 안에서만 읽어야 머리말·추천 영역의 링크에 속지 않는다.
+   */
+  private async _readTopProductIds(page: Page): Promise<string> {
+    return await page
+      .evaluate(() => {
+        const root =
+          document.querySelector('*[class*=basicList_list_basis]') ||
+          document.querySelector('*[class*=product_list]') ||
+          document.querySelector('*[class*=productList]');
+        if (!root) return '';
+        const ids: string[] = [];
+        for (const link of Array.from(root.querySelectorAll('a[data-shp-contents-id]'))) {
+          const id = String(link.getAttribute('data-shp-contents-id') || '');
+          if (!id || id.startsWith('nad-')) continue;
+          if (link.closest('*[class*=adProduct]')) continue;
+          if (!ids.includes(id)) ids.push(id);
+          if (ids.length >= 5) break;
+        }
+        return ids.join(',');
+      })
+      .catch(() => '');
+  }
+
+  /** 주소의 페이지 번호만 바꾼 주소. 버튼이 안 먹을 때 쓸 우회로다. */
+  private _withPagingIndex(url: string | undefined, pageNumber: number): string | null {
+    try {
+      const u = new URL(url || '');
+      u.searchParams.set('pagingIndex', String(pageNumber));
+      return u.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  /** 목록이 실제로 바뀔 때까지 기다린다. 바뀌면 true. */
+  private async _waitForPageTurn(
+    page: Page,
+    before: { pagingIndex: number | null; topIds: string },
+    timeoutMs = 20000,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await crawlerUtil.delay(500);
+      if (this._readPagingIndex(page.url()) !== before.pagingIndex) return true;
+      const topIds = await this._readTopProductIds(page);
+      if (topIds && topIds !== before.topIds) return true;
+    }
+    return false;
+  }
+
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
     try {
       await crawlerUtil.waitRandom(page, 1, 2);
@@ -389,8 +441,25 @@ class KnowledgeService {
       const nextPageSelector = await this._findNextPageSelector(page);
       if (!nextPageSelector) throw new Error('다음 페이지 버튼이 없습니다. 마지막 페이지로 보입니다.');
 
-      await crawlerUtil.clickBySelector(page, nextPageSelector);
+      const before = { pagingIndex: this._readPagingIndex(page.url()), topIds: await this._readTopProductIds(page) };
+
+      // 쇼핑 목록은 화면을 통째로 다시 받지 않고 주소와 목록만 갈아끼운다. 그래서 "이동 완료" 신호가
+      // 오지 않고, 이동을 기다리면 1분을 버리고 실패한다. 눌러만 놓고 목록이 바뀌는지로 확인한다.
+      await page.click(nextPageSelector).catch(() => page.$eval(nextPageSelector, (el: any) => el.click()));
       crawlerUtil.log(`다음페이지 버튼 클릭 (${nextPageSelector})`);
+
+      let turned = await this._waitForPageTurn(page, before);
+      if (!turned) {
+        const nextUrl = this._withPagingIndex(page.url(), (before.pagingIndex ?? 1) + 1);
+        if (nextUrl) {
+          crawlerUtil.log(`버튼으로 넘어가지 못했습니다. 주소로 직접 들어갑니다: ${nextUrl}`);
+          await crawlerUtil.goto(page, nextUrl);
+          turned = await this._waitForPageTurn(page, before, 10000);
+        }
+      }
+      if (!turned) throw new Error('눌러도 목록이 바뀌지 않습니다. 마지막 페이지로 보입니다.');
+
+      await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
       await crawlerUtil.waitRandom(page, 2, 3);
       if (!isPc) {
         await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 });
