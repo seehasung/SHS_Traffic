@@ -539,7 +539,35 @@ class KnowledgeService {
       .catch(() => '확인 실패');
   }
 
+  /**
+   * 페이지를 넘기는 동안 막힌 통신만 모은다.
+   *
+   * 번호는 바뀌는데 상품이 안 오는 건 화면이 아니라 통신 문제다. 네이버가 거절했는지,
+   * 아예 요청을 안 보냈는지는 눈으로 봐야 알 수 있으므로 넘기는 동안만 붙였다 뗀다.
+   */
+  private _watchBlockedRequests(page: Page): () => string {
+    const notes: string[] = [];
+    const short = (url: string) => url.replace(/^https?:\/\//, '').slice(0, 80);
+
+    const onResponse = (res: any) => {
+      if (res.status() < 400) return;
+      notes.push(`${res.status()} ${short(res.url())}`);
+    };
+    const onFailed = (req: any) => {
+      notes.push(`끊김(${req.failure()?.errorText ?? '이유모름'}) ${short(req.url())}`);
+    };
+
+    page.on('response', onResponse);
+    page.on('requestfailed', onFailed);
+    return () => {
+      page.off('response', onResponse);
+      page.off('requestfailed', onFailed);
+      return notes.length === 0 ? '막힌 통신 없음' : notes.slice(0, 8).join(' / ');
+    };
+  }
+
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
+    const readBlockedRequests = this._watchBlockedRequests(page);
     try {
       await crawlerUtil.waitRandom(page, 1, 2);
 
@@ -646,16 +674,8 @@ class KnowledgeService {
 
       if (!turned && isPc) turned = await detourOnePageFurther();
 
-      // 눌러서 주소는 다음 페이지로 갔는데 상품만 그대로인 경우가 있다. 그때는 새로고침으로
-      // 목록을 다시 받는다. 주소를 새로 치고 들어가는 게 아니라 지금 화면을 다시 받는 것이라
-      // 쇼핑 접속 제한에 걸리지 않는다.
-      if (!turned) {
-        crawlerUtil.log('눌러도 상품이 그대로입니다. 새로고침해서 목록을 다시 받아보겠습니다.');
-        await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 }).catch(() => {});
-        await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
-        turned = await this._waitForPageTurn(page, before, 5000);
-        if (!turned) crawlerUtil.log(`[진단] 새로고침 뒤에도 그대로 → ${await this._describePageState(page)}`);
-      }
+      // 여기서 새로고침을 하던 때가 있었는데, 새로고침하면 상품 목록이 아예 빈 채로 돌아왔다.
+      // 쇼핑 검색 주소를 다시 직접 요청하는 꼴이라 그렇다. 되살리지 말 것.
 
       if (!turned) throw new Error('다음 페이지를 눌러도 상품 목록이 바뀌지 않습니다.');
 
@@ -666,8 +686,11 @@ class KnowledgeService {
       }
     } catch (e: any) {
       crawlerUtil.log(`다음페이지 버튼 클릭 실패: ${e?.message ?? e}`);
+      crawlerUtil.log(`[진단] 넘기는 동안 막힌 통신: ${readBlockedRequests()}`);
       await this.assertNotLoginRedirectBeforeProductClick(page, 'shoppingListNextPage');
       throw e;
+    } finally {
+      readBlockedRequests();
     }
   }
 
@@ -966,11 +989,9 @@ class KnowledgeService {
     await this.assertNotLoginRedirectBeforeProductClick(shoppingResultPage, 'shoppingList');
     const pageContent = await shoppingResultPage.content();
 
-    if (isPc) {
-      await shoppingResultPage.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 });
-      crawlerUtil.log('새로고침하고 계속 진행하겠습니다.');
-      await crawlerUtil.waitTillHTMLRendered(shoppingResultPage);
-    }
+    // 예전에는 여기서 무조건 새로고침을 했다. 그런데 새로고침은 쇼핑 검색 주소를 다시 직접
+    // 요청하는 것이라, 검색창을 거쳐 들어온 흔적이 사라진다. 그 뒤로는 페이지를 넘겨도
+    // 번호만 바뀌고 상품 목록이 오지 않는다. 사람이 손으로 할 때는 하지 않는 동작이라 뺐다.
 
     const isNonSearched = pageContent.includes('검색 결과가 없습니다.');
     const isLimit = pageContent.includes('일시적으로 제한');
