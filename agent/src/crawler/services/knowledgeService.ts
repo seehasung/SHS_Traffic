@@ -38,11 +38,24 @@ export interface FindPagesResult {
   rankInfo?: RankInfo;
 }
 
-/** 페이지가 실제로 넘어갔는지 비교할 때 쓰는 값. 셋 중 하나만 바뀌어도 넘어간 것으로 본다. */
+/**
+ * 지금 화면에 깔린 상품 목록의 요약.
+ *
+ * 맨 앞만 보면 뒤에 상품이 덧붙는 방식으로 바뀔 때 눈치채지 못한다.
+ * 개수와 앞뒤를 함께 보면 어느 쪽으로 바뀌든 알 수 있다.
+ */
+interface ListSnapshot {
+  /** 광고를 뺀 상품 칸 수. */
+  count: number;
+  firstIds: string;
+  lastIds: string;
+}
+
+/** 페이지가 실제로 넘어갔는지 비교할 때 쓰는 값. */
 interface PageTurnState {
   pagingIndex: number | null;
   activePage: number | null;
-  topIds: string;
+  list: ListSnapshot;
 }
 
 interface FindTargetResult {
@@ -395,7 +408,7 @@ class KnowledgeService {
    * 지금 목록 맨 앞 상품 몇 개의 번호. 페이지가 실제로 넘어갔는지 보는 데만 쓴다.
    * 목록 영역 안에서만 읽어야 머리말·추천 영역의 링크에 속지 않는다.
    */
-  private async _readTopProductIds(page: Page): Promise<string> {
+  private async _readListSnapshot(page: Page): Promise<ListSnapshot> {
     return await page
       .evaluate(() => {
         // 목록에서 쓰는 칸 선택자와 같은 것을 같은 순서로 본다.
@@ -420,14 +433,13 @@ class KnowledgeService {
           const id =
             card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') ||
             card.id ||
-            ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 30);
           if (!id || String(id).startsWith('nad-')) continue;
           ids.push(String(id));
-          if (ids.length >= 5) break;
         }
-        return ids.join('|');
+        return { count: ids.length, firstIds: ids.slice(0, 3).join('|'), lastIds: ids.slice(-3).join('|') };
       })
-      .catch(() => '');
+      .catch(() => ({ count: 0, firstIds: '', lastIds: '' }));
   }
 
   /**
@@ -453,7 +465,11 @@ class KnowledgeService {
    * 목록을 못 읽을 때만 주소와 번호를 대신 본다.
    */
   private _hasTurned(before: PageTurnState, now: PageTurnState): boolean {
-    if (before.topIds && now.topIds) return before.topIds !== now.topIds;
+    const was = before.list;
+    const is = now.list;
+    if (was.count > 0 && is.count > 0) {
+      return was.count !== is.count || was.firstIds !== is.firstIds || was.lastIds !== is.lastIds;
+    }
     if (now.pagingIndex !== before.pagingIndex) return true;
     return now.activePage !== null && now.activePage !== before.activePage;
   }
@@ -472,7 +488,7 @@ class KnowledgeService {
     return {
       pagingIndex: this._readPagingIndex(page.url()),
       activePage: await this._readActivePageNumber(page),
-      topIds: await this._readTopProductIds(page),
+      list: await this._readListSnapshot(page),
     };
   }
 
@@ -481,7 +497,7 @@ class KnowledgeService {
     const state = await this._readPageTurnState(page);
     return (
       `주소쪽 페이지=${state.pagingIndex ?? '없음'}, 화면쪽 페이지=${state.activePage ?? '못읽음'}, ` +
-      `맨앞상품=${state.topIds.slice(0, 30) || '없음'}`
+      `상품 ${state.list.count}개, 맨앞=${state.list.firstIds || '없음'}, 맨뒤=${state.list.lastIds || '없음'}`
     );
   }
 
