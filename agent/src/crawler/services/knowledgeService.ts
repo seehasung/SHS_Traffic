@@ -535,10 +535,16 @@ class KnowledgeService {
       // 수단마다 막히는 지점이 다르다. 마우스는 떠 있는 배너에 가로막히고, 요소 직접 누르기는
       // 진짜 입력이 아니라고 무시당할 수 있다. 그래서 성격이 다른 방법을 차례로 시도하고,
       // 실패하면 그 이유와 그때 화면 상태를 로그에 남긴다.
-      const clickOnce = async (label: string, run: (handle: ElementHandle<Element>) => Promise<unknown>) => {
-        const handle = await this._pickVisibleHandle(page, nextPageSelector);
+      /** 요소 하나를 눌러 보고, 기준 상태에서 목록이 바뀌었는지까지 확인한다. */
+      const pressAndCheck = async (
+        label: string,
+        selector: string,
+        from: PageTurnState,
+        run: (handle: ElementHandle<Element>) => Promise<unknown> = (handle) => handle.click(),
+      ) => {
+        const handle = await this._pickVisibleHandle(page, selector);
         if (!handle) {
-          crawlerUtil.log(`${nextPageNumber}페이지 버튼이 화면에 없습니다 (${label}).`);
+          crawlerUtil.log(`${label}: 누를 버튼이 화면에 없습니다.`);
           return false;
         }
         await handle.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
@@ -546,18 +552,39 @@ class KnowledgeService {
         try {
           await run(handle);
         } catch (e: any) {
-          crawlerUtil.log(`${nextPageNumber}페이지 ${label} 실패: ${e?.message ?? e}`);
+          crawlerUtil.log(`${label}: 누르지 못했습니다 - ${e?.message ?? e}`);
           return false;
         }
-        crawlerUtil.log(`${nextPageNumber}페이지 버튼 클릭 (${label})`);
-        const turned = await this._waitForPageTurn(page, before);
+        crawlerUtil.log(`${label}: 눌렀습니다.`);
+        const turned = await this._waitForPageTurn(page, from);
         if (!turned) crawlerUtil.log(`[진단] ${label} 뒤에도 그대로 → ${await this._describePageState(page)}`);
         return turned;
       };
 
+      const numberSelector = (pageNumber: number) =>
+        `a[data-shp-contents-type="pageNo"][data-shp-contents-id="${pageNumber}"]`;
+      const nextButtonSelector = isPc
+        ? 'a[class*="pagination_next"]:not([class*="disabled"])'
+        : '*[class*=paginator] button[class*=paginator_btn_next]:not([class*=paginator_disabled])';
+
+      /**
+       * 목표보다 한 칸 더 갔다가 돌아오기.
+       * 같은 번호를 아무리 눌러도 반응이 없을 때, 다른 번호를 한 번 거치면 목록이 새로 그려진다.
+       */
+      const detourOnePageFurther = async () => {
+        const overshoot = nextPageNumber + 1;
+        if (!(await pressAndCheck(`${overshoot}페이지로 한 칸 더 가기`, numberSelector(overshoot), before))) return false;
+        const middle = await this._readPageTurnState(page);
+        await crawlerUtil.waitRandom(page, 1, 2);
+        if (await pressAndCheck(`${nextPageNumber}페이지로 되돌아오기`, numberSelector(nextPageNumber), middle)) return true;
+        // 한 칸 더 간 채로 남으면 중간 페이지를 통째로 건너뛴 셈이라 광고 제외 순위가 틀어진다.
+        // 틀린 순위를 남기느니 여기서 실패로 끝낸다.
+        throw new Error(`${overshoot}페이지까지 갔다가 ${nextPageNumber}페이지로 돌아오지 못했습니다.`);
+      };
+
       crawlerUtil.log(`[진단] 넘기기 전 → ${await this._describePageState(page)}`);
 
-      let turned = await clickOnce('마우스', async (handle) => {
+      let turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(마우스)`, nextPageSelector, before, async (handle) => {
         const box = await handle.boundingBox();
         if (box) {
           const x = box.x + box.width / 2;
@@ -566,14 +593,24 @@ class KnowledgeService {
         }
         await handle.click();
       });
-      // 키보드로 누르는 건 사람이 탭으로 이동해 엔터를 치는 것과 같다. 배너에 가려도 통한다.
+
+      // 키보드로 누르는 건 사람이 탭으로 옮겨 엔터를 치는 것과 같다. 배너에 가려도 통한다.
       if (!turned)
-        turned = await clickOnce('키보드 엔터', async (handle) => {
+        turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(키보드 엔터)`, nextPageSelector, before, async (handle) => {
           await handle.focus();
           await crawlerUtil.delay(200);
           await page.keyboard.press('Enter');
         });
-      if (!turned) turned = await clickOnce('요소 직접', (handle) => handle.evaluate((el: any) => el.click()));
+
+      if (!turned)
+        turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(요소 직접)`, nextPageSelector, before, (handle) =>
+          handle.evaluate((el: any) => el.click()),
+        );
+
+      // 번호 대신 "다음" 버튼. 딱 한 페이지만 넘어가므로 목표 페이지와 같다.
+      if (!turned) turned = await pressAndCheck('"다음" 버튼', nextButtonSelector, before);
+
+      if (!turned && isPc) turned = await detourOnePageFurther();
 
       // 눌러서 주소는 다음 페이지로 갔는데 상품만 그대로인 경우가 있다. 그때는 새로고침으로
       // 목록을 다시 받는다. 주소를 새로 치고 들어가는 게 아니라 지금 화면을 다시 받는 것이라
