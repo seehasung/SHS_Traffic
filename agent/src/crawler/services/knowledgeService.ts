@@ -82,16 +82,23 @@ const isIncludeAds = (setting: any): boolean => (setting?.isIncludeAds ?? 'N') =
  *
  * PC 번호 링크에는 data-shp-contents-type="pageNo" 와 갈 페이지 번호가 그대로 박혀 있다.
  * 클래스 이름은 네이버가 수시로 바꾸지만 이 속성은 그대로라서 번호를 콕 집어 누른다.
+ * 단, 이전·다음 버튼도 같은 속성을 쓰면서 "지금 보고 있는" 페이지 번호를 달고 있다.
+ * 2페이지에 있으면 이전·다음 둘 다 2번이라 그냥 찾으면 엉뚱한 버튼을 누르게 되므로 빼 준다.
  * 현재 페이지는 링크가 아니라 span 이므로 옆 번호를 누르는 방식도 남겨 둔다.
  * PC 는 번호 10개짜리 창이 밀리면서 현재 페이지를 늘 5번째에 두므로(6페이지면 2~11)
  * 오른쪽 번호가 떨어지지 않는다. 결과가 짧아 마지막 페이지에 닿았을 때만 옆 번호가 없다.
  * 그때는 "다음"(모바일은 "다음리스트") 버튼으로 넘어가되, 비활성 버튼은 제외해서
  * 더 갈 곳이 없으면 아무것도 찾지 못하게 한다.
  */
+/** 번호 링크 하나를 콕 집는 셀렉터. 이전·다음 버튼은 같은 번호를 달고 있어 제외한다. */
+const pageNumberSelector = (pageNumber: number): string =>
+  `a[data-shp-contents-type="pageNo"][data-shp-contents-id="${pageNumber}"]` +
+  ':not([class*=pagination_prev]):not([class*=pagination_next])';
+
 const getNextPageSelectors = (isPc: boolean, nextPageNumber: number): string[] =>
   isPc
     ? [
-        `a[data-shp-contents-type="pageNo"][data-shp-contents-id="${nextPageNumber}"]`,
+        pageNumberSelector(nextPageNumber),
         '[class*="pagination_btn_page"].active + a[class*="pagination_btn_page"]',
         'a[class*="pagination_next"]:not([class*="disabled"])',
       ]
@@ -561,8 +568,7 @@ class KnowledgeService {
         return turned;
       };
 
-      const numberSelector = (pageNumber: number) =>
-        `a[data-shp-contents-type="pageNo"][data-shp-contents-id="${pageNumber}"]`;
+      const numberSelector = pageNumberSelector;
       const nextButtonSelector = isPc
         ? 'a[class*="pagination_next"]:not([class*="disabled"])'
         : '*[class*=paginator] button[class*=paginator_btn_next]:not([class*=paginator_disabled])';
@@ -593,6 +599,18 @@ class KnowledgeService {
         }
         await handle.click();
       });
+
+      // 번호는 목표 페이지로 넘어갔는데 상품만 그대로인 경우가 있다. 네이버가 그 페이지의 상품을
+      // 내려주지 않은 것이라, 여기서 또 누르면 번호만 앞뒤로 왔다 갔다 한다. 기다리기만 한다.
+      if (!turned && (await this._readActivePageNumber(page)) === nextPageNumber) {
+        crawlerUtil.log(`${nextPageNumber}페이지로 번호는 넘어갔습니다. 상품 목록이 오기를 더 기다리겠습니다.`);
+        turned = await this._waitForPageTurn(page, before, 15000);
+        if (!turned) {
+          throw new Error(
+            `${nextPageNumber}페이지로 번호는 넘어갔는데 상품 목록이 새로 오지 않습니다. 아이피가 제한됐을 수 있습니다.`,
+          );
+        }
+      }
 
       // 키보드로 누르는 건 사람이 탭으로 옮겨 엔터를 치는 것과 같다. 배너에 가려도 통한다.
       if (!turned)
