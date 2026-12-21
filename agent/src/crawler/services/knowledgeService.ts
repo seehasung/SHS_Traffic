@@ -38,6 +38,13 @@ export interface FindPagesResult {
   rankInfo?: RankInfo;
 }
 
+/** 페이지가 실제로 넘어갔는지 비교할 때 쓰는 값. 셋 중 하나만 바뀌어도 넘어간 것으로 본다. */
+interface PageTurnState {
+  pagingIndex: number | null;
+  activePage: number | null;
+  topIds: string;
+}
+
 interface FindTargetResult {
   /** 이 목록에서 광고를 뺀 타겟의 자리(1부터). 못 찾았으면 없음. */
   adExcludedIndex?: number;
@@ -64,25 +71,27 @@ interface DwellParams {
   maxWaitTime2: number;
 }
 
-/** 쇼핑 목록의 다음 페이지 버튼. PC 와 모바일(msearch)이 다르다. */
-/**
- * 다음 페이지로 가는 요소 후보. 앞에서부터 먼저 찾아지는 것을 쓴다.
- *
- * 현재 페이지는 링크가 아니라서(PC 는 span) 바로 옆 번호 링크를 누르는 게 기본이다.
- * PC 는 번호 10개짜리 창이 밀리면서 현재 페이지를 늘 5번째에 두므로(6페이지면 2~11)
- * 오른쪽 번호가 떨어지지 않는다. 결과가 짧아 마지막 페이지에 닿았을 때만 옆 번호가 없다.
- * 그때는 "다음"(모바일은 "다음리스트") 버튼으로 넘어가되, 비활성 버튼은 제외해서
- * 더 갈 곳이 없으면 아무것도 찾지 못하게 한다.
- */
 /**
  * 광고 상품을 눌러도 되는지. 설정을 비워 뒀으면 "누르지 않음"이다.
  * (설정 화면의 기본 표시와 반드시 같아야 한다)
  */
 const isIncludeAds = (setting: any): boolean => (setting?.isIncludeAds ?? 'N') === 'Y';
 
-const getNextPageSelectors = (isPc: boolean): string[] =>
+/**
+ * 다음 페이지로 가는 요소 후보. 앞에서부터 먼저 찾아지는 것을 쓴다.
+ *
+ * PC 번호 링크에는 data-shp-contents-type="pageNo" 와 갈 페이지 번호가 그대로 박혀 있다.
+ * 클래스 이름은 네이버가 수시로 바꾸지만 이 속성은 그대로라서 번호를 콕 집어 누른다.
+ * 현재 페이지는 링크가 아니라 span 이므로 옆 번호를 누르는 방식도 남겨 둔다.
+ * PC 는 번호 10개짜리 창이 밀리면서 현재 페이지를 늘 5번째에 두므로(6페이지면 2~11)
+ * 오른쪽 번호가 떨어지지 않는다. 결과가 짧아 마지막 페이지에 닿았을 때만 옆 번호가 없다.
+ * 그때는 "다음"(모바일은 "다음리스트") 버튼으로 넘어가되, 비활성 버튼은 제외해서
+ * 더 갈 곳이 없으면 아무것도 찾지 못하게 한다.
+ */
+const getNextPageSelectors = (isPc: boolean, nextPageNumber: number): string[] =>
   isPc
     ? [
+        `a[data-shp-contents-type="pageNo"][data-shp-contents-id="${nextPageNumber}"]`,
         '[class*="pagination_btn_page"].active + a[class*="pagination_btn_page"]',
         'a[class*="pagination_next"]:not([class*="disabled"])',
       ]
@@ -173,8 +182,8 @@ class KnowledgeService {
    *
    * 가격비교2·+스토어는 네이버 메인에서 서비스 이름을 검색해 들어오기 때문에 도착 지점이
    * 쇼핑 "홈"이고, 여기서 실제 키워드를 한 번 더 검색해야 결과 목록이 나온다.
-   * 검색창을 못 찾거나 눌러도 이동하지 않으면 그 뒤 단계가 통째로 헛돌므로,
-   * 이동 여부를 확인하고 안 됐으면 검색 주소로 직접 들어간다.
+   * 검색창을 못 찾거나 눌러도 이동하지 않으면 그 뒤 단계가 통째로 헛도므로 여기서 바로 실패로 만든다.
+   * 검색 주소를 직접 치고 들어가면 쇼핑 접속이 일시 제한되므로 그 길은 쓰지 않는다.
    */
   private async _searchResultKeyword(page: Page, keyword: string) {
     crawlerUtil.log(`"${keyword}" 검색`);
@@ -202,11 +211,7 @@ class KnowledgeService {
     await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
     if (this._isShoppingSearchResultUrl(page.url())) return;
 
-    const isMobilePage = page.url().includes('msearch');
-    const base = isMobilePage ? NAVER_URL.SHOPPING_SEARCH_MAIN_MOBILE : NAVER_URL.SHOPPING_SEARCH_MAIN;
-    const fallbackUrl = `${base}/search/all?query=${encodeURIComponent(keyword)}`;
-    crawlerUtil.log(`검색창으로 결과 화면에 가지 못했습니다(현재: ${page.url()}). 검색 주소로 직접 들어갑니다.`);
-    await crawlerUtil.goto(page, fallbackUrl);
+    throw new Error(`쇼핑 검색창으로 결과 화면에 가지 못했습니다. (현재: ${page.url()})`);
   }
 
   // ──────────────── 상품번호·순위 읽기 ────────────────
@@ -369,10 +374,10 @@ class KnowledgeService {
   // ──────────────── 페이지 넘기기 ────────────────
 
   /** 지금 화면에서 쓸 수 있는 "다음 페이지" 셀렉터. 없으면 null(= 마지막 페이지). */
-  private async _findNextPageSelector(page: Page | undefined): Promise<string | null> {
+  private async _findNextPageSelector(page: Page | undefined, nextPageNumber: number): Promise<string | null> {
     if (!page) return null;
     const isPc = !page.url().includes('msearch');
-    for (const selector of getNextPageSelectors(isPc)) {
+    for (const selector of getNextPageSelectors(isPc, nextPageNumber)) {
       const element = await page.$(selector).catch(() => null);
       if (element) return selector;
     }
@@ -386,49 +391,83 @@ class KnowledgeService {
   private async _readTopProductIds(page: Page): Promise<string> {
     return await page
       .evaluate(() => {
-        const root =
-          document.querySelector('*[class*=basicList_list_basis]') ||
-          document.querySelector('*[class*=product_list]') ||
-          document.querySelector('*[class*=productList]');
-        if (!root) return '';
+        // 목록에서 쓰는 칸 선택자와 같은 것을 같은 순서로 본다.
+        const cardSelectors = [
+          '*[class*=basicList_list_basis] > div > div',
+          'div[class*=product_list_item]',
+          'div[id^=_sr_lst_]',
+          '*[class*=product_list] > li',
+          '*[class*=productList] > li',
+        ];
+        let cards: Element[] = [];
+        for (const selector of cardSelectors) {
+          cards = Array.from(document.querySelectorAll(selector));
+          if (cards.length > 0) break;
+        }
+
         const ids: string[] = [];
-        for (const link of Array.from(root.querySelectorAll('a[data-shp-contents-id]'))) {
-          const id = String(link.getAttribute('data-shp-contents-id') || '');
-          if (!id || id.startsWith('nad-')) continue;
-          if (link.closest('*[class*=adProduct]')) continue;
-          if (!ids.includes(id)) ids.push(id);
+        for (const card of cards) {
+          if (/adProduct/i.test(String(card.className || ''))) continue;
+          // 상품번호가 가장 좋지만, 화면에 따라 번호가 실린 링크가 없다. 그럴 때는 칸의 글자를 쓴다.
+          // 여기서 빈 값을 돌려주면 페이지가 바뀐 걸 못 알아채므로 어떻게든 값을 만든다.
+          const id =
+            card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') ||
+            card.id ||
+            ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+          if (!id || String(id).startsWith('nad-')) continue;
+          ids.push(String(id));
           if (ids.length >= 5) break;
         }
-        return ids.join(',');
+        return ids.join('|');
       })
       .catch(() => '');
   }
 
-  /** 주소의 페이지 번호만 바꾼 주소. 버튼이 안 먹을 때 쓸 우회로다. */
-  private _withPagingIndex(url: string | undefined, pageNumber: number): string | null {
-    try {
-      const u = new URL(url || '');
-      u.searchParams.set('pagingIndex', String(pageNumber));
-      return u.toString();
-    } catch {
-      return null;
-    }
+  /**
+   * 페이지 번호 줄에서 지금 보고 있는 페이지 번호.
+   * 현재 페이지 칸은 링크가 아니라 active 가 붙은 칸이고 안에 "현재 페이지" 라는 숨은 글자가 있어서
+   * 숫자만 뽑아 쓴다. 주소에 pagingIndex 가 없는 1페이지에서도 읽힌다.
+   */
+  private async _readActivePageNumber(page: Page): Promise<number | null> {
+    return await page
+      .evaluate(() => {
+        const active = document.querySelector('[class*=pagination_btn_page][class~=active], [class*=paginator_active]');
+        const digits = (active?.textContent || '').replace(/[^0-9]/g, '');
+        return digits ? Number(digits) : null;
+      })
+      .catch(() => null);
   }
 
   /** 목록이 실제로 바뀔 때까지 기다린다. 바뀌면 true. */
-  private async _waitForPageTurn(
-    page: Page,
-    before: { pagingIndex: number | null; topIds: string },
-    timeoutMs = 20000,
-  ): Promise<boolean> {
+  /**
+   * 페이지가 진짜 넘어갔는지.
+   *
+   * 번호만 2로 바뀌고 상품은 1페이지 그대로인 경우가 있다. 그걸 넘어갔다고 치면 같은 상품을
+   * 또 훑게 되므로, 상품 목록을 읽을 수 있으면 그게 바뀐 것만 인정한다.
+   * 목록을 못 읽을 때만 주소와 번호를 대신 본다.
+   */
+  private _hasTurned(before: PageTurnState, now: PageTurnState): boolean {
+    if (before.topIds && now.topIds) return before.topIds !== now.topIds;
+    if (now.pagingIndex !== before.pagingIndex) return true;
+    return now.activePage !== null && now.activePage !== before.activePage;
+  }
+
+  private async _waitForPageTurn(page: Page, before: PageTurnState, timeoutMs = 6000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await crawlerUtil.delay(500);
-      if (this._readPagingIndex(page.url()) !== before.pagingIndex) return true;
-      const topIds = await this._readTopProductIds(page);
-      if (topIds && topIds !== before.topIds) return true;
+      if (this._hasTurned(before, await this._readPageTurnState(page))) return true;
     }
     return false;
+  }
+
+  /** 지금 화면이 몇 페이지인지 알아내는 데 쓰는 값들. 넘기기 전후를 비교한다. */
+  private async _readPageTurnState(page: Page): Promise<PageTurnState> {
+    return {
+      pagingIndex: this._readPagingIndex(page.url()),
+      activePage: await this._readActivePageNumber(page),
+      topIds: await this._readTopProductIds(page),
+    };
   }
 
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
@@ -438,26 +477,42 @@ class KnowledgeService {
       const isPc = page.url().includes('msearch') ? false : true;
 
       await crawlerUtil.waitRandom(page, 2, 3);
-      const nextPageSelector = await this._findNextPageSelector(page);
-      if (!nextPageSelector) throw new Error('다음 페이지 버튼이 없습니다. 마지막 페이지로 보입니다.');
+      const before = await this._readPageTurnState(page);
+      const nextPageNumber = (before.activePage ?? before.pagingIndex ?? 1) + 1;
 
-      const before = { pagingIndex: this._readPagingIndex(page.url()), topIds: await this._readTopProductIds(page) };
+      const nextPageSelector = await this._findNextPageSelector(page, nextPageNumber);
+      if (!nextPageSelector) throw new Error('다음 페이지 버튼이 없습니다. 마지막 페이지로 보입니다.');
 
       // 쇼핑 목록은 화면을 통째로 다시 받지 않고 주소와 목록만 갈아끼운다. 그래서 "이동 완료" 신호가
       // 오지 않고, 이동을 기다리면 1분을 버리고 실패한다. 눌러만 놓고 목록이 바뀌는지로 확인한다.
-      await page.click(nextPageSelector).catch(() => page.$eval(nextPageSelector, (el: any) => el.click()));
-      crawlerUtil.log(`다음페이지 버튼 클릭 (${nextPageSelector})`);
+      //
+      // 마우스 클릭은 화면에 떠 있는 배너에 가로막히면 엉뚱한 곳을 누른다. 그래서 상품이
+      // 그대로면 요소를 직접 누르고, 그래도 안 되면 한 번 더 누른다.
+      const clickOnce = async (label: string, run: (handle: ElementHandle<Element>) => Promise<unknown>) => {
+        const handle = await page.$(nextPageSelector).catch(() => null);
+        if (!handle) return false;
+        await handle.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+        await crawlerUtil.delay(300);
+        await run(handle).catch(() => {});
+        crawlerUtil.log(`${nextPageNumber}페이지 버튼 클릭 (${label})`);
+        return await this._waitForPageTurn(page, before);
+      };
 
-      let turned = await this._waitForPageTurn(page, before);
+      let turned = await clickOnce('마우스', (handle) => handle.click());
+      if (!turned) turned = await clickOnce('요소 직접', (handle) => handle.evaluate((el: any) => el.click()));
+      if (!turned) turned = await clickOnce('한 번 더', (handle) => handle.click());
+
+      // 눌러서 주소는 다음 페이지로 갔는데 상품만 그대로인 경우가 있다. 그때는 새로고침으로
+      // 목록을 다시 받는다. 주소를 새로 치고 들어가는 게 아니라 지금 화면을 다시 받는 것이라
+      // 쇼핑 접속 제한에 걸리지 않는다.
       if (!turned) {
-        const nextUrl = this._withPagingIndex(page.url(), (before.pagingIndex ?? 1) + 1);
-        if (nextUrl) {
-          crawlerUtil.log(`버튼으로 넘어가지 못했습니다. 주소로 직접 들어갑니다: ${nextUrl}`);
-          await crawlerUtil.goto(page, nextUrl);
-          turned = await this._waitForPageTurn(page, before, 10000);
-        }
+        crawlerUtil.log('눌러도 상품이 그대로입니다. 새로고침해서 목록을 다시 받아보겠습니다.');
+        await page.reload({ waitUntil: 'networkidle2', timeout: 1000 * 60 * 1 }).catch(() => {});
+        await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+        turned = await this._waitForPageTurn(page, before, 5000);
       }
-      if (!turned) throw new Error('눌러도 목록이 바뀌지 않습니다. 마지막 페이지로 보입니다.');
+
+      if (!turned) throw new Error('다음 페이지를 눌러도 상품 목록이 바뀌지 않습니다.');
 
       await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
       await crawlerUtil.waitRandom(page, 2, 3);
@@ -915,7 +970,14 @@ class KnowledgeService {
         return { shoppingResultPage };
       }
 
-      if (adCount) crawlerUtil.log(`${pagesScanned}페이지: 상품 ${items.length}개 중 광고 ${adCount}개를 순위에서 뺐습니다.`);
+      // 화면이 알려주는 페이지 번호를 쓴다. 주소에 pagingIndex 가 없는 1페이지도 이걸로 읽힌다.
+      const shownPageNumber =
+        this._readPagingIndex(shoppingResultPage?.url()) ??
+        (await this._readActivePageNumber(shoppingResultPage!)) ??
+        pagesScanned;
+      crawlerUtil.log(
+        `${shownPageNumber}페이지: 상품 ${items.length}개 중 광고 ${adCount ?? 0}개를 순위에서 뺐습니다.`,
+      );
 
       // 상품 못찾음 -> 다음페이지
       if (!isFoundTarget) {
@@ -929,7 +991,9 @@ class KnowledgeService {
           // (일시적인 클릭·이동 실패, 접속 제한처럼 상품이 하나도 안 보이는 화면은 싣지 않는다
           //  → 키워드가 잘못 자동 OFF 되지 않는다)
           if (e && typeof e === 'object' && !isProductDestinationFailure(e) && items.length > 0) {
-            const nextPageSelector = await this._findNextPageSelector(shoppingResultPage).catch(() => null);
+            const nextPageSelector = await this._findNextPageSelector(shoppingResultPage, shownPageNumber + 1).catch(
+              () => null,
+            );
             if (!nextPageSelector) {
               e.failedSearchInfo = { pagesScanned, reason: `${pagesScanned}페이지에서 다음 페이지 없음` } as FailedSearchInfo;
             }
@@ -941,7 +1005,7 @@ class KnowledgeService {
 
       // [순위 보고 유지] 페이지 번호는 주소의 pagingIndex 가 있으면 그 값, 없으면 넘긴 횟수 기준
       const rankInfo: RankInfo = {
-        pageNumber: this._readPagingIndex(shoppingResultPage?.url()) ?? i + 1,
+        pageNumber: shownPageNumber,
         rankPosition: rankPosition ?? itemIndex ?? 0,
         rankAbsolute: adExcludedIndex ? nonAdSeenBefore + adExcludedIndex : 0,
       };
