@@ -620,9 +620,12 @@ class KnowledgeService {
    */
   private _watchBlockedRequests(page: Page): { report: () => Promise<string>; stop: () => void } {
     const notes: Promise<string>[] = [];
+    // 봇 검사 통행증(x-wtm-ncaptcha-token)을 받아오는 쪽 통신. 성공해도 봐야 하므로 따로 모은다.
+    const tokenNotes: string[] = [];
     const short = (url: string) => url.replace(/^https?:\/\//, '').slice(0, 80);
 
     const onResponse = (res: any) => {
+      if (/ncpt|ncaptcha|wtm/i.test(res.url())) tokenNotes.push(`${res.status()} ${short(res.url())}`);
       if (res.status() < 400) return;
       notes.push(
         (async () => {
@@ -657,7 +660,8 @@ class KnowledgeService {
       report: async () => {
         stop();
         const lines = await Promise.all(notes.slice(0, 5));
-        return lines.length === 0 ? '막힌 통신 없음' : `\n${lines.join('\n')}`;
+        const token = `\n  └ 통행증 쪽 통신: ${tokenNotes.slice(0, 5).join(' / ') || '한 번도 없음'}`;
+        return (lines.length === 0 ? '막힌 통신 없음' : `\n${lines.join('\n')}`) + token;
       },
     };
   }
