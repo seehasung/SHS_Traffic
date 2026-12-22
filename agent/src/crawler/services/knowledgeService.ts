@@ -413,6 +413,7 @@ class KnowledgeService {
       .evaluate(() => {
         // 목록에서 쓰는 칸 선택자와 같은 것을 같은 순서로 본다.
         const cardSelectors = [
+          'ul[class*=imgList_search_list] > li',
           '*[class*=basicList_list_basis] > div > div',
           'div[class*=product_list_item]',
           'div[id^=_sr_lst_]',
@@ -537,6 +538,36 @@ class KnowledgeService {
         { x, y },
       )
       .catch(() => '확인 실패');
+  }
+
+  /**
+   * 상품 보기를 "이미지형" 으로 바꾼다.
+   *
+   * 기본값인 리스트형에서는 2페이지 상품을 받아오는 요청이 418 로 막힌다. 네이버가 봇으로 보는
+   * 것이라 눌러도 번호만 바뀌고 목록이 오지 않는다. 이미지형에서는 같은 흐름이 그대로 통한다.
+   * 왜 다른지는 네이버만 알지만, 손으로 확인한 결과라 이 길로 간다.
+   */
+  private async _switchToImageView(page: Page): Promise<void> {
+    try {
+      const button = await page.$('a[class*=subFilter_btn_image]');
+      if (!button) {
+        crawlerUtil.log('보기 방식 버튼이 없습니다. 지금 보기 그대로 진행하겠습니다.');
+        return;
+      }
+      if (await button.evaluate((el: any) => /active/.test(String(el.className || '')))) {
+        crawlerUtil.log('이미 이미지형으로 보고 있습니다.');
+        return;
+      }
+
+      await button.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await crawlerUtil.delay(500);
+      await button.click();
+      crawlerUtil.log('상품 보기를 이미지형으로 바꿨습니다.');
+      await crawlerUtil.waitRandom(page, 2, 4).catch(() => {});
+      await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+    } catch (e: any) {
+      crawlerUtil.log(`보기 방식을 바꾸지 못했습니다. 그대로 진행하겠습니다: ${e?.message ?? e}`);
+    }
   }
 
   /** 광고가 아닌 상품을 아무거나 하나 골라 그 대표 링크를 돌려준다. 고를 게 없으면 없음. */
@@ -1202,6 +1233,10 @@ class KnowledgeService {
     // 페이지마다 광고 개수가 달라서 "(페이지-1)×40" 같은 계산으로는 맞출 수 없다.
     let nonAdSeenBefore = 0;
 
+    // 보기 방식을 먼저 이미지형으로 바꾼다. 기본값인 리스트형에서는 다음 페이지를 눌러도
+    // 상품 목록 요청이 막혀 번호만 바뀐다. 모바일에는 이 버튼이 없다.
+    if (!isMobile) await this._switchToImageView(shoppingResultPage!);
+
     for (let i = 0; i < MAX_PAGES; i++) {
       pagesScanned = i + 1;
       await crawlerUtil.waitRandom(shoppingResultPage!, 5, 10).catch(console.error);
@@ -1209,8 +1244,13 @@ class KnowledgeService {
       await crawlerUtil.waitTillHTMLRendered(page);
       await this.assertNotLoginRedirectBeforeProductClick(shoppingResultPage, 'shoppingList');
 
-      const itemsSelector = '*[class*=basicList_list_basis] > div > div';
-      let items: ElementHandle<Element>[] = (await shoppingResultPage?.$$(itemsSelector)) ?? [];
+      // 이미지형 목록이 먼저다. 리스트형에서는 2페이지가 오지 않아 이미지형으로 바꿔 두기 때문이다.
+      // 그래도 리스트형으로 남아 있을 때가 있으니 예전 셀렉터도 뒤에 남겨 둔다.
+      let items: ElementHandle<Element>[] = [];
+      for (const itemsSelector of ['ul[class*=imgList_search_list] > li', '*[class*=basicList_list_basis] > div > div']) {
+        items = (await shoppingResultPage?.$$(itemsSelector)) ?? [];
+        if (items.length > 0) break;
+      }
       // 지금 모바일 쇼핑 목록은 구조가 달라 위 셀렉터로 잡히지 않는다. 하나도 없을 때만 모바일용 셀렉터를 쓴다.
       if (items.length === 0 && isMobile) items = await this._findMobileProductItems(shoppingResultPage!);
       const listSignature = items.length > 0 ? await this._readListSignature(items) : '';
