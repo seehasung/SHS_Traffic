@@ -618,29 +618,52 @@ class KnowledgeService {
    * 번호는 바뀌는데 상품이 안 오는 건 화면이 아니라 통신 문제다. 네이버가 거절했는지,
    * 아예 요청을 안 보냈는지는 눈으로 봐야 알 수 있으므로 넘기는 동안만 붙였다 뗀다.
    */
-  private _watchBlockedRequests(page: Page): () => string {
-    const notes: string[] = [];
+  private _watchBlockedRequests(page: Page): { report: () => Promise<string>; stop: () => void } {
+    const notes: Promise<string>[] = [];
     const short = (url: string) => url.replace(/^https?:\/\//, '').slice(0, 80);
 
     const onResponse = (res: any) => {
       if (res.status() < 400) return;
-      notes.push(`${res.status()} ${short(res.url())}`);
+      notes.push(
+        (async () => {
+          const headers: Record<string, string> = res.request().headers() ?? {};
+          // 네이버가 무엇을 보고 거절했는지는 보낸 머리글에 다 들어 있다.
+          // user-agent 와 sec-ch-ua 가 서로 다른 크롬을 가리키거나 Headless 라고 적혀 있으면 그게 이유다.
+          const shown = ['user-agent', 'sec-ch-ua', 'referer', 'sec-fetch-site', 'sec-fetch-mode']
+            .map((name) => `${name}=${headers[name] ?? '없음'}`)
+            .join(' | ');
+          // 네이버 스크립트가 직접 붙이는 머리글. 빠져 있으면 스크립트가 제대로 안 돈 것이다.
+          const custom = Object.keys(headers).filter((name) => name.startsWith('x-')).join(',') || '없음';
+          const body = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
+          return (
+            `${res.status()} ${short(res.url())}\n  └ 보낸머리글: ${shown}\n  └ x-머리글: ${custom}` +
+            `\n  └ 응답본문: ${body || '비어있음'}`
+          );
+        })(),
+      );
     };
     const onFailed = (req: any) => {
-      notes.push(`끊김(${req.failure()?.errorText ?? '이유모름'}) ${short(req.url())}`);
+      notes.push(Promise.resolve(`끊김(${req.failure()?.errorText ?? '이유모름'}) ${short(req.url())}`));
     };
 
     page.on('response', onResponse);
     page.on('requestfailed', onFailed);
-    return () => {
+    const stop = () => {
       page.off('response', onResponse);
       page.off('requestfailed', onFailed);
-      return notes.length === 0 ? '막힌 통신 없음' : notes.slice(0, 8).join(' / ');
+    };
+    return {
+      stop,
+      report: async () => {
+        stop();
+        const lines = await Promise.all(notes.slice(0, 5));
+        return lines.length === 0 ? '막힌 통신 없음' : `\n${lines.join('\n')}`;
+      },
     };
   }
 
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
-    const readBlockedRequests = this._watchBlockedRequests(page);
+    const blockedRequests = this._watchBlockedRequests(page);
     try {
       await crawlerUtil.waitRandom(page, 1, 2);
 
@@ -759,11 +782,11 @@ class KnowledgeService {
       }
     } catch (e: any) {
       crawlerUtil.log(`다음페이지 버튼 클릭 실패: ${e?.message ?? e}`);
-      crawlerUtil.log(`[진단] 넘기는 동안 막힌 통신: ${readBlockedRequests()}`);
+      crawlerUtil.log(`[진단] 넘기는 동안 막힌 통신: ${await blockedRequests.report()}`);
       await this.assertNotLoginRedirectBeforeProductClick(page, 'shoppingListNextPage');
       throw e;
     } finally {
-      readBlockedRequests();
+      blockedRequests.stop();
     }
   }
 
