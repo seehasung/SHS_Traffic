@@ -57,6 +57,9 @@ interface GroupStats {
 
 const NO_GROUP = '그룹 없음';
 const PERIODS = [7, 14, 30];
+
+/** 상품 그래프에 무엇을 그릴지. 기본은 둘을 겹쳐 보는 것이다. */
+type Metric = 'both' | 'rank' | 'clicks';
 /**
  * "지금 상태" 를 볼 때 거슬러 보는 날 수.
  *
@@ -121,7 +124,7 @@ function RankText({ rank }: { rank: number | null }) {
 
 /** 상품 하나의 그래프 + 키워드 범례. 키워드를 눌러 선을 켜고 끈다. */
 function ProductChart({ product, dates }: { product: ProductStats; dates: string[] }) {
-  const [metric, setMetric] = useState<'rank' | 'clicks'>('rank');
+  const [metric, setMetric] = useState<Metric>('both');
   const [hidden, setHidden] = useState<Set<string>>(new Set());
 
   const toggle = (keyword: string) =>
@@ -132,14 +135,31 @@ function ProductChart({ product, dates }: { product: ProductStats; dates: string
       return next;
     });
 
-  const series: ChartSeries[] = product.keywords
-    .map((k, index) => ({
-      key: k.keyword,
-      label: k.keyword,
-      color: colorOf(index),
-      values: k.points.map((p) => (metric === 'rank' ? p.totalRank : p.clicks)),
-    }))
-    .filter((s) => !hidden.has(s.key));
+  const shown = product.keywords
+    .map((k, index) => ({ keyword: k, color: colorOf(index) }))
+    .filter(({ keyword }) => !hidden.has(keyword.keyword));
+
+  // 함께 보기에서는 순위를 진한 실선, 클릭을 같은 색 연한 점선으로 깐다. 눈금이 아예 다른 값이라
+  // 클릭은 오른쪽 눈금을 쓴다. 클릭이 늘 때 순위가 따라 오르는지 한눈에 보려는 것이다.
+  const series: ChartSeries[] = shown.flatMap(({ keyword, color }) => {
+    const rank: ChartSeries = {
+      key: `${keyword.keyword}:rank`,
+      label: keyword.keyword,
+      color,
+      values: keyword.points.map((p) => p.totalRank),
+    };
+    const clicks: ChartSeries = {
+      key: `${keyword.keyword}:clicks`,
+      label: `${keyword.keyword} 클릭`,
+      color,
+      values: keyword.points.map((p) => p.clicks),
+      axis: metric === 'both' ? 'right' : undefined,
+      muted: metric === 'both',
+    };
+    if (metric === 'rank') return [rank];
+    if (metric === 'clicks') return [clicks];
+    return [rank, clicks];
+  });
 
   const bestRank = product.keywords
     .map(latestRankOf)
@@ -163,6 +183,9 @@ function ProductChart({ product, dates }: { product: ProductStats; dates: string
           </HStack>
         </Box>
         <ButtonGroup size="xs" isAttached variant="outline">
+          <Button onClick={() => setMetric('both')} colorScheme={metric === 'both' ? 'purple' : 'gray'} variant={metric === 'both' ? 'solid' : 'outline'}>
+            순위+클릭
+          </Button>
           <Button onClick={() => setMetric('rank')} colorScheme={metric === 'rank' ? 'blue' : 'gray'} variant={metric === 'rank' ? 'solid' : 'outline'}>
             순위
           </Button>
@@ -175,15 +198,18 @@ function ProductChart({ product, dates }: { product: ProductStats; dates: string
       <LineChart
         labels={dates.map(shortDate)}
         series={series}
-        invertY={metric === 'rank'}
-        unit={metric === 'rank' ? '위' : '번'}
-        emptyText={metric === 'rank' ? '기간 안에 잡힌 순위가 없습니다.' : '기간 안에 클릭이 없습니다.'}
+        invertY={metric !== 'clicks'}
+        unit={metric === 'clicks' ? '번' : '위'}
+        rightUnit="번"
+        emptyText={metric === 'clicks' ? '기간 안에 클릭이 없습니다.' : '기간 안에 잡힌 순위가 없습니다.'}
       />
-      {metric === 'rank' && (
-        <Text fontSize="2xs" color="gray.400" mt={1} textAlign="right">
-          위로 갈수록 높은 순위입니다. 못 찾은 날은 선이 끊깁니다.
-        </Text>
-      )}
+      <Text fontSize="2xs" color="gray.400" mt={1} textAlign="right">
+        {metric === 'clicks'
+          ? '왼쪽 눈금은 클릭 수입니다.'
+          : metric === 'rank'
+            ? '위로 갈수록 높은 순위입니다. 못 찾은 날은 선이 끊깁니다.'
+            : '진한 실선은 순위(왼쪽 눈금, 위로 갈수록 높음), 연한 점선은 클릭 수(오른쪽 눈금)입니다.'}
+      </Text>
 
       <Wrap spacing={2} mt={3}>
         {product.keywords.map((k, index) => {
