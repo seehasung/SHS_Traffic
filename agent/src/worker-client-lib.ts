@@ -115,6 +115,11 @@ export class WorkerClient extends EventEmitter {
     }
   }
 
+  /** 지금 작업 사이클이 돌고 있는지. 자동 업데이트를 미룰지 판단할 때 본다. */
+  isBusy(): boolean {
+    return this.isRunning;
+  }
+
   getKnowledges(): Knowledge[] {
     return this.knowledges;
   }

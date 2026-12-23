@@ -3,6 +3,7 @@ import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import log from 'electron-log';
 import { startServer, type StartedServer } from './server';
+import { runner } from './runner';
 import { DEFAULT_AGENT_PORT } from '@shared/api';
 
 let isQuittingForUpdate = false;
@@ -446,6 +447,75 @@ function quitApp() {
   app.quit();
 }
 
+/** 작업이 끝나길 기다리는 동안 다시 보는 간격. */
+const UPDATE_WAIT_MS = 60 * 1000;
+/** 새 버전이 올라왔는지 다시 보는 간격. 켜 둔 채로 며칠 돌아가는 PC 때문에 둔다. */
+const UPDATE_CHECK_MS = 30 * 60 * 1000;
+
+/** 받아는 놨지만 아직 적용하지 못한 새 버전. */
+let pendingUpdateVersion: string | null = null;
+let pendingUpdateTimer: NodeJS.Timeout | null = null;
+/** 미룬다는 안내를 이미 했는지. 1분마다 같은 줄이 쌓이지 않게 한 번만 알린다. */
+let updateDeferNotified = false;
+
+/**
+ * 지금 작업 중인지.
+ *
+ * 이 PC 는 워커로 붙어 돌고 있을 수도 있고, 호스트로서 직접 돌리고 있을 수도 있다.
+ * 둘 중 하나라도 돌고 있으면 작업 중으로 본다. 정지 중도 곧 끝날 작업이라 함께 센다.
+ *
+ * 상태를 따로 기억해 두지 않고 그때그때 물어본다. 연결이 끊기는 등으로 끝났다는 알림을
+ * 놓치면, 기억해 둔 값이 "작업 중" 인 채로 굳어 영영 업데이트가 안 되기 때문이다.
+ */
+function isWorkBusy(): boolean {
+  if (workerClient?.isBusy?.()) return true;
+  const local = runner.snapshot().status;
+  return local === 'running' || local === 'stopping';
+}
+
+/**
+ * 받아둔 새 버전을 적용한다.
+ *
+ * 업데이트 적용은 프로그램을 껐다 켜는 일이라, 작업 중에 하면 돌던 키워드가 중간에 끊긴다.
+ * 그래서 작업하지 않을 때만 적용한다 — 로그인 전, 막 접속했을 때, 작업을 멈췄을 때.
+ * 그 순간마다 이 함수를 부르므로 보통은 기다리는 간격을 다 채우지 않고 바로 적용된다.
+ */
+function applyPendingUpdate() {
+  if (!pendingUpdateVersion) return;
+  if (pendingUpdateTimer) {
+    clearTimeout(pendingUpdateTimer);
+    pendingUpdateTimer = null;
+  }
+
+  if (isWorkBusy()) {
+    if (!updateDeferNotified) {
+      updateDeferNotified = true;
+      log.info(`[AutoUpdater] 작업 중이라 ${pendingUpdateVersion} 적용을 미룹니다.`);
+      notifyStatus(`새 버전(${pendingUpdateVersion})을 받아뒀습니다. 작업이 끝나면 적용합니다.`);
+    }
+    pendingUpdateTimer = setTimeout(applyPendingUpdate, UPDATE_WAIT_MS);
+    return;
+  }
+  updateDeferNotified = false;
+
+  notifyStatus(`새 버전(${pendingUpdateVersion}) 적용을 위해 5초 후 재시작합니다...`);
+  pendingUpdateTimer = setTimeout(() => {
+    pendingUpdateTimer = null;
+    // 기다리는 5초 사이에 작업이 다시 시작됐을 수 있다. 그러면 처음부터 다시 미룬다.
+    if (isWorkBusy()) {
+      applyPendingUpdate();
+      return;
+    }
+    // 업데이트용 quit임을 표시 → before-quit 핸들러가 가로채지 않도록
+    isQuittingForUpdate = true;
+    (app as any).isQuittingForUpdate = true;
+    (app as any).isQuitting = true;
+    log.info('[AutoUpdater] quitAndInstall 호출');
+    // isSilent=true, isForceRunAfter=true (NSIS oneClick:true 와 함께 사용)
+    autoUpdater.quitAndInstall(true, true);
+  }, 5000);
+}
+
 function initAutoUpdater() {
   // electron-log 로 autoUpdater 동작을 파일에 남긴다.
   // 로그 위치 (Windows): %USERPROFILE%\AppData\Roaming\SHS_Traffic\logs\main.log
@@ -477,24 +547,28 @@ function initAutoUpdater() {
 
   autoUpdater.on('update-downloaded', (info) => {
     log.info(`[AutoUpdater] 업데이트 다운로드 완료: ${info.version}`);
-    notifyStatus(`새 버전(${info.version}) 적용을 위해 5초 후 재시작합니다...`);
-    setTimeout(() => {
-      // 업데이트용 quit임을 표시 → before-quit 핸들러가 가로채지 않도록
-      isQuittingForUpdate = true;
-      (app as any).isQuittingForUpdate = true;
-      (app as any).isQuitting = true;
-      log.info('[AutoUpdater] quitAndInstall 호출');
-      // isSilent=true, isForceRunAfter=true (NSIS oneClick:true 와 함께 사용)
-      autoUpdater.quitAndInstall(true, true);
-    }, 5000);
+    pendingUpdateVersion = info.version;
+    applyPendingUpdate();
   });
 
   autoUpdater.on('error', (err) => {
     log.error('[AutoUpdater] 오류:', err);
   });
 
-  autoUpdater.checkForUpdates().catch((err) => {
-    log.error('[AutoUpdater] 업데이트 확인 실패:', err);
+  const check = () => {
+    // 이미 받아둔 게 있으면 적용을 기다리는 중이다. 다시 받을 필요가 없다.
+    if (pendingUpdateVersion) return;
+    autoUpdater.checkForUpdates().catch((err) => {
+      log.error('[AutoUpdater] 업데이트 확인 실패:', err);
+    });
+  };
+  check();
+  // 켜 둔 채로 계속 돌아가는 PC 는 시작할 때 한 번 본 것으로는 새 버전을 영영 못 받는다.
+  setInterval(check, UPDATE_CHECK_MS);
+
+  // 호스트에서 직접 돌리는 경우. 작업이 끝나는 순간 미뤄둔 업데이트를 적용한다.
+  runner.on('snapshot', (snap) => {
+    if (snap.status === 'idle') applyPendingUpdate();
   });
 }
 
@@ -524,6 +598,8 @@ ipcMain.on('worker:connect', async (_event, data: { serverUrl: string; loginId: 
       loginWindow?.webContents.send('worker:knowledges', workerClient.getKnowledges());
       loginWindow?.webContents.send('worker:crank-knowledges', workerClient.getCrankKnowledges());
       notifyStatus('호스트 서버에 연결되었습니다.');
+      // 막 접속해서 아직 작업을 시작하지 않은 때다. 미뤄둔 업데이트가 있으면 지금 적용한다.
+      applyPendingUpdate();
     });
 
     workerClient.on('disconnected', () => {
@@ -558,6 +634,8 @@ ipcMain.on('worker:connect', async (_event, data: { serverUrl: string; loginId: 
 
     workerClient.on('runner-status', (status: string) => {
       loginWindow?.webContents.send('worker:runner-status', status);
+      // 작업이 끝났으면 미뤄둔 업데이트를 기다리지 말고 바로 적용한다.
+      if (status === 'idle') applyPendingUpdate();
     });
 
     workerClient.on('knowledges', (knowledges: any[]) => {
