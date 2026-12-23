@@ -5,8 +5,8 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 
 import { API, WS_PATH, WS_WORKER_PATH, DEFAULT_AGENT_PORT } from '@shared/api';
-import type { ServerMessage, WorkerStatus, WorkerMessage, ServerToWorkerMessage } from '@shared/types';
-import { INITIAL_WORKER_STATUS } from '@shared/types';
+import type { ServerMessage, WorkerStatus, WorkerMessage, ServerToWorkerMessage, RankDailySeries, RankDailyStats } from '@shared/types';
+import { INITIAL_WORKER_STATUS, totalRankOf } from '@shared/types';
 
 import { db } from './db';
 import {
@@ -491,6 +491,46 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   app.delete(API.rankChecks, (_req, res) => {
     rankChecksRepo.clearAll();
     res.json({ ok: true });
+  });
+
+  // 순위 통계 화면: 상품+키워드별 날짜별 순위·클릭.
+  // 기록이 없는 날도 빈 점으로 채워서 보낸다. 그래야 화면이 날짜 축을 따로 맞출 필요가 없다.
+  app.get(API.rankStatsDaily, (req, res) => {
+    const days = Math.min(Math.max(parseInt((req.query.days as string) || '14', 10) || 14, 1), 90);
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startMs = todayStart - (days - 1) * 86400000;
+    const endMs = todayStart + 86400000;
+
+    const dates: string[] = [];
+    for (let i = 0; i < days; i++) {
+      const d = new Date(startMs + i * 86400000);
+      dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+    }
+
+    const bySeries = new Map<string, RankDailySeries>();
+    for (const row of rankChecksRepo.dailySeries(startMs, endMs)) {
+      const key = `${row.itemName}::${row.keyword}`;
+      let series = bySeries.get(key);
+      if (!series) {
+        series = {
+          itemName: row.itemName, keyword: row.keyword,
+          purchaseName: row.purchaseName ?? undefined, groupName: row.groupName ?? undefined,
+          points: dates.map((date) => ({ date, totalRank: null, clicks: 0, missed: false })),
+        };
+        bySeries.set(key, series);
+      }
+      const index = dates.indexOf(row.date);
+      if (index < 0) continue;
+      series.points[index] = {
+        date: row.date,
+        totalRank: row.found ? totalRankOf(row) : null,
+        clicks: row.clicks,
+        missed: !row.found,
+      };
+    }
+
+    res.json({ dates, items: [...bySeries.values()] } satisfies RankDailyStats);
   });
 
   // ──────────────── click stats (클릭 통계) ────────────────

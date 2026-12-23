@@ -39,6 +39,8 @@ export const API = {
   rankChecks: '/api/rank-checks',
   rankCheckStart: '/api/rank-checks/start',
   rankCheckStatus: '/api/rank-checks/status',
+  /** 순위 통계 화면이 쓰는 날짜별 순위·클릭 */
+  rankStatsDaily: '/api/rank-stats/daily',
 
   // C랭크 (카페)
   cafeEntries: '/api/cafe-entries',

@@ -597,6 +597,52 @@ export const rankChecksRepo = {
     `).all(startMs, endMs) as any[];
     return rows.map((r: any) => ({ itemName: r.item_name, keyword: r.keyword, count: r.cnt }));
   },
+  /**
+   * 통계 그래프용: 상품+키워드별로 하루에 한 점씩.
+   *
+   * 하루에 같은 키워드가 여러 번 기록되므로 그날 순위는 "마지막 기록" 을 쓴다(텔레그램 리포트와 같은 기준).
+   * 클릭 수는 그날 "찾음" 기록 수다. 기록이 없는 날은 아예 돌려주지 않으니 받는 쪽에서 날짜를 채운다.
+   */
+  dailySeries(startMs: number, endMs: number): {
+    itemName: string; keyword: string; purchaseName: string | null; groupName: string | null;
+    date: string; rankPosition: number | null; pageNumber: number | null; rankAbsolute: number | null;
+    found: boolean; clicks: number;
+  }[] {
+    // 날짜는 기록 시각을 서버 시간대의 하루로 자른 값이다. 화면의 "오늘" 과 기준을 맞춘다.
+    const DAY = `DATE(checked_at / 1000, 'unixepoch', 'localtime')`;
+    const rows = db().prepare(`
+      SELECT
+        r.item_name, r.keyword, r.purchase_name, r.group_name, t.day,
+        r.rank_position, r.page_number, r.rank_absolute, r.found, t.clicks, MAX(r.id)
+      FROM rank_checks r
+      INNER JOIN (
+        SELECT item_name, keyword, ${DAY} AS day,
+               MAX(checked_at) AS last_at,
+               SUM(CASE WHEN found = 1 THEN 1 ELSE 0 END) AS clicks
+        FROM rank_checks
+        WHERE ${SHOPPING_ONLY} AND checked_at >= ? AND checked_at < ?
+        GROUP BY item_name, keyword, day
+      ) t
+        ON r.item_name = t.item_name AND r.keyword = t.keyword AND r.checked_at = t.last_at
+      WHERE ${SHOPPING_ONLY.replace(/mode/g, 'r.mode')}
+      -- 같은 시각에 두 건이 들어간 날이 있으면 나중에 들어온 것만 남긴다.
+      -- (SQLite 는 집계가 MAX 하나뿐이면 나머지 열을 그 MAX 행에서 가져온다)
+      GROUP BY r.item_name, r.keyword, t.day
+      ORDER BY r.item_name, r.keyword, t.day
+    `).all(startMs, endMs) as any[];
+    return rows.map((r) => ({
+      itemName: r.item_name,
+      keyword: r.keyword,
+      purchaseName: r.purchase_name ?? null,
+      groupName: r.group_name ?? null,
+      date: r.day,
+      rankPosition: r.rank_position,
+      pageNumber: r.page_number,
+      rankAbsolute: r.rank_absolute ?? null,
+      found: !!r.found,
+      clicks: r.clicks ?? 0,
+    }));
+  },
   /** 리포트용: 기간 안의 쇼핑·블로그 기록 전체(오래된 것부터). */
   listByRange(startMs: number, endMs: number): RankCheck[] {
     const rows = db().prepare(

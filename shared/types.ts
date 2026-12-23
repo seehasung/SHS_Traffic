@@ -342,6 +342,37 @@ export function totalRankOf(
   return ((check.pageNumber ?? 1) - 1) * SHOPPING_PAGE_SIZE + position;
 }
 
+// ──────────────── 순위 통계 (그래프용) ────────────────
+
+/** 하루치 순위와 클릭. 날짜는 서버 기준 YYYY-MM-DD. */
+export interface RankDailyPoint {
+  date: string;
+  /**
+   * 그날 마지막 기록의 전체 순위. 리포트와 같은 기준이다.
+   * 기록이 없거나 마지막 기록이 "못 찾음" 이면 없다 — 그래프에서는 선이 끊긴다.
+   */
+  totalRank: number | null;
+  /** 그날 "찾음" 으로 남은 기록 수. 이 수가 곧 클릭 수다. */
+  clicks: number;
+  /** 기록은 있는데 마지막이 "못 찾음" 인 날. 순위가 없는 이유를 구분하려고 둔다. */
+  missed: boolean;
+}
+
+/** 상품+키워드 하나의 날짜별 흐름. points 는 응답의 dates 와 길이·순서가 같다. */
+export interface RankDailySeries {
+  itemName: string;
+  keyword: string;
+  purchaseName?: string;
+  groupName?: string;
+  points: RankDailyPoint[];
+}
+
+/** 순위 통계 화면이 한 번에 받아가는 응답. */
+export interface RankDailyStats {
+  dates: string[];
+  items: RankDailySeries[];
+}
+
 // ──────────────── 순위 추적 리포트 ────────────────
 
 /** 리포트 구분. 쇼핑·블로그·C랭크를 각각 따로 보낸다. */

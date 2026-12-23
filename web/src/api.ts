@@ -169,6 +169,10 @@ export const api = {
       call<{ items: import('@shared/types').RankCheck[] }>('GET', `/api/rank-checks/history?itemName=${encodeURIComponent(itemName)}&keyword=${encodeURIComponent(keyword)}`).then((r) => r.items),
     clear: () => call<{ ok: true }>('DELETE', API.rankChecks),
   },
+  rankStats: {
+    daily: (days: number) =>
+      call<import('@shared/types').RankDailyStats>('GET', `${API.rankStatsDaily}?days=${days}`),
+  },
 
   // ─── C랭크 (카페) ───
   cafeEntries: {
