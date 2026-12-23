@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Text } from '@chakra-ui/react';
 
 export interface ChartSeries {
@@ -56,6 +56,8 @@ export default function LineChart({
 }: LineChartProps) {
   const { ref, width } = useWidth();
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const [tooltipWidth, setTooltipWidth] = useState(0);
 
   const allValues = series.flatMap((s) => s.values).filter((v): v is number => v != null);
   const hasData = allValues.length > 0;
@@ -109,6 +111,15 @@ export default function LineChart({
     : series
         .map((s) => ({ label: s.label, color: s.color, value: s.values[hoverIndex] }))
         .filter((s) => s.value != null);
+
+  // 말풍선은 마우스를 올린 날 바로 위에 띄운다. 폭은 적힌 내용에 따라 달라지므로 그려본 뒤 재서
+  // 가운데를 그 날짜에 맞추고, 양쪽 끝에서는 그래프 밖으로 나가지 않게 안쪽으로 당긴다.
+  useLayoutEffect(() => {
+    if (tooltipRef.current) setTooltipWidth(tooltipRef.current.offsetWidth);
+  }, [hoverIndex, series]);
+  const tooltipLeft = hoverIndex == null
+    ? 0
+    : Math.min(Math.max(xAt(hoverIndex) - tooltipWidth / 2, 0), Math.max(width - tooltipWidth, 0));
 
   return (
     <Box ref={ref} position="relative" width="100%">
@@ -183,10 +194,10 @@ export default function LineChart({
 
       {hoverIndex != null && hovered.length > 0 && (
         <Box
+          ref={tooltipRef}
           position="absolute"
-          top={2}
-          left={xAt(hoverIndex) > width / 2 ? `${PAD.left}px` : undefined}
-          right={xAt(hoverIndex) > width / 2 ? undefined : `${PAD.right}px`}
+          top={0}
+          left={`${tooltipLeft}px`}
           bg="white"
           borderWidth="1px"
           borderRadius="md"

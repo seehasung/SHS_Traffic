@@ -57,6 +57,13 @@ interface GroupStats {
 
 const NO_GROUP = '그룹 없음';
 const PERIODS = [7, 14, 30];
+/**
+ * "지금 상태" 를 볼 때 거슬러 보는 날 수.
+ *
+ * 어제 하루 거르는 일이 흔해서 오늘 것만 보면 멀쩡한 상품이 빠진다. 반대로 기간 전체를 보면
+ * 2주 전에 10위였던 상품이 지금도 10위인 것처럼 보인다. 사흘이 그 사이다.
+ */
+const RECENT_DAYS = 3;
 
 /** 가로축에 쓸 짧은 날짜. "2026-12-17" → "12-17" */
 const shortDate = (date: string) => date.slice(5);
@@ -67,6 +74,25 @@ function latestRankOf(series: RankDailySeries): number | null {
     if (series.points[i].totalRank != null) return series.points[i].totalRank;
   }
   return null;
+}
+
+/** 최근 RECENT_DAYS 일 안에서의 가장 최근 순위. 그 안에 못 찾았으면 없다. */
+function recentRankOf(series: RankDailySeries): number | null {
+  const from = Math.max(series.points.length - RECENT_DAYS, 0);
+  for (let i = series.points.length - 1; i >= from; i--) {
+    if (series.points[i].totalRank != null) return series.points[i].totalRank;
+  }
+  return null;
+}
+
+/** 최근 RECENT_DAYS 일 안에 기록이 있었는지. 그룹 차례를 정할 때 쓴다. */
+function hasRecentRecord(series: RankDailySeries): boolean {
+  const from = Math.max(series.points.length - RECENT_DAYS, 0);
+  for (let i = series.points.length - 1; i >= from; i--) {
+    const point = series.points[i];
+    if (point.totalRank != null || point.missed || point.clicks > 0) return true;
+  }
+  return false;
 }
 
 /** 기간 안에서 기록이 한 번이라도 있었는지. 없으면 "아직 안 돌린" 키워드다. */
@@ -290,9 +316,18 @@ export default function RankStatsPage() {
       product.keywords.push(seriesMap.get(`${k.itemName}::${k.keyword}`) ?? empty(k));
     }
 
+    // 요즘 돌고 있는 그룹을 위로 올린다. 한참 전에 끝난 그룹이 위에 있으면 매번 스크롤해야 한다.
+    const isRecent = (group: GroupStats) =>
+      group.products.some((p) => p.keywords.some(hasRecentRecord));
+
     return [...byGroup.entries()]
       .map(([groupName, products]) => ({ groupName, products: [...products.values()] }))
-      .sort((a, b) => a.groupName.localeCompare(b.groupName, 'ko'));
+      .sort((a, b) => {
+        const recentA = isRecent(a);
+        const recentB = isRecent(b);
+        if (recentA !== recentB) return recentA ? -1 : 1;
+        return a.groupName.localeCompare(b.groupName, 'ko');
+      });
   }, [knowledges, items, dates]);
 
   const allProducts = useMemo(() => groups.flatMap((g) => g.products), [groups]);
@@ -300,7 +335,7 @@ export default function RankStatsPage() {
   // ── 상단 통계 ──
   const top10Products = useMemo(
     () => allProducts.filter((p) => p.keywords.some((k) => {
-      const rank = latestRankOf(k);
+      const rank = recentRankOf(k);
       return rank != null && rank <= 10;
     })),
     [allProducts],
@@ -415,7 +450,7 @@ export default function RankStatsPage() {
         <Stat {...cardStyle(openPanel === 'top10', 'green')} onClick={() => togglePanel('top10')}>
           <StatLabel>10위권 안에 든 상품</StatLabel>
           <StatNumber color="green.600">{top10Products.length}</StatNumber>
-          <Text fontSize="xs" color="gray.500">키워드 하나라도 10위 안이면 포함 · 눌러서 보기</Text>
+          <Text fontSize="xs" color="gray.500">최근 {RECENT_DAYS}일 기준 · 키워드 하나라도 10위 안이면 포함 · 눌러서 보기</Text>
         </Stat>
         <Stat {...cardStyle(openPanel === 'missing', 'orange')} onClick={() => togglePanel('missing')}>
           <StatLabel>찾을 수 없는 키워드</StatLabel>
@@ -426,7 +461,7 @@ export default function RankStatsPage() {
 
       <Collapse in={openPanel === 'top10'} unmountOnExit>
         <Box borderWidth="1px" borderRadius="lg" bg="white" p={4}>
-          <Text fontWeight="bold" mb={2} fontSize="sm">10위권 안에 든 상품</Text>
+          <Text fontWeight="bold" mb={2} fontSize="sm">10위권 안에 든 상품 (최근 {RECENT_DAYS}일)</Text>
           {top10Products.length === 0 ? (
             <Text fontSize="sm" color="gray.500">아직 10위 안에 든 상품이 없습니다.</Text>
           ) : (
@@ -443,7 +478,7 @@ export default function RankStatsPage() {
                     <Td>
                       <Wrap spacing={1}>
                         {p.keywords
-                          .map((k) => ({ keyword: k.keyword, rank: latestRankOf(k) }))
+                          .map((k) => ({ keyword: k.keyword, rank: recentRankOf(k) }))
                           .filter((k) => k.rank != null && k.rank <= 10)
                           .map((k) => (
                             <WrapItem key={k.keyword}>
@@ -501,8 +536,22 @@ export default function RankStatsPage() {
           <Text fontSize="sm" color="gray.500">{dates[selectedDay] ?? '-'}</Text>
           <Box flex="1" />
           <ButtonGroup size="xs" isAttached variant="outline">
-            <Button onClick={() => setDayIndex(Math.max(selectedDay - 1, 0))} isDisabled={selectedDay <= 0}>이전 날</Button>
-            <Button onClick={() => setDayIndex(Math.min(selectedDay + 1, dates.length - 1))} isDisabled={selectedDay >= dates.length - 1}>다음 날</Button>
+            <Button
+              onClick={() => setDayIndex(dates.length - 2)}
+              isDisabled={dates.length < 2}
+              colorScheme={selectedDay === dates.length - 2 ? 'blue' : 'gray'}
+              variant={selectedDay === dates.length - 2 ? 'solid' : 'outline'}
+            >
+              어제
+            </Button>
+            <Button
+              onClick={() => setDayIndex(dates.length - 1)}
+              isDisabled={dates.length < 1}
+              colorScheme={selectedDay === dates.length - 1 ? 'blue' : 'gray'}
+              variant={selectedDay === dates.length - 1 ? 'solid' : 'outline'}
+            >
+              오늘
+            </Button>
           </ButtonGroup>
         </Flex>
 
