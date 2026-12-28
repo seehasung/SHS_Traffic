@@ -521,22 +521,6 @@ class CrawlerUtil {
     }
   }
 
-  /**
-   * 얼럿창이 뜨는 버튼을 클릭하고 얼럿이 뜨면 확인 버튼을 누른다. 얼럿이 뜰 때까지 끝나지 않는다.
-   * 같은 얼럿을 다른 처리기가 먼저 닫았으면 확인이 실패하는데, 그 경우에도 얼럿은 이미 닫혔으므로 끝난 것으로 본다.
-   */
-  async clickDialogOpenAndWaitAccepted(page: Page, target: string | ElementHandle<Element>) {
-    return Promise.all([
-      new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-          await dialog.accept().catch(() => {});
-          resolve(null);
-        });
-      }),
-      typeof target === 'string' ? page.click(target) : target.click(),
-    ]);
-  }
-
   async waitTillHTMLRendered(page: Page, timeout = 30000) {
     const checkDurationMsecs = 1000;
     const maxChecks = timeout / checkDurationMsecs;

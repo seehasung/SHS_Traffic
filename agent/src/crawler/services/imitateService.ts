@@ -3,8 +3,7 @@ import { sample, isEmpty, random } from 'lodash';
 import { NAVER_URL } from '../constants/urls';
 import { crawlerUtil } from '../utils/crawlerUtil';
 import WORDS from '../constants/words';
-import { puppeteerMouseUtil } from '../utils/puppeteerMouseUtil';
-import { puppeteerKeyboardUtil } from '../utils/puppeteerKeyboardUtil';
+import { findShoppingEntryElement } from './shoppingEntry';
 
 class ImitateService {
   private async _removeLayer({ page }: { page: Page }) {
@@ -58,16 +57,6 @@ class ImitateService {
     await crawlerUtil.wait(page, 1);
   }
 
-  async goToShoppingPageIfNotShoppingPage({ page, isMobile, keyword }: { page: Page; isMobile: boolean; keyword: string }) {
-    const isCurrentShoppingPage = page?.url()?.includes('search.shopping.naver.com');
-    if (!isCurrentShoppingPage) {
-      const baseURL = !isMobile ? NAVER_URL.SHOPPING_SEARCH_MAIN : NAVER_URL.SHOPPING_SEARCH_MAIN_MOBILE;
-      const shoppingURL = `${baseURL}/search/all?query=${keyword}&frm=NVSHATC`;
-      await crawlerUtil.goto(page, shoppingURL);
-    }
-    await crawlerUtil.waitTillHTMLRendered(page);
-  }
-
   async randomSearch(params: {
     browser: Browser; page: Page; isMobile: boolean;
     minWaitTime?: number; maxWaitTime?: number;
@@ -102,29 +91,55 @@ class ImitateService {
     }
   }
 
-  async searchShoppingKeyword({ page, isMobile, keyword }: { page: Page; isMobile: boolean; keyword: string }) {
-    const gnbInputSelector = "*[class*='N=a:gnb.input']";
-    const inputSelector = isMobile ? '#input_text' : 'input[class*=searchInput_search]';
-    if (isMobile) {
-      await puppeteerMouseUtil.clickBySelector(page, gnbInputSelector);
-      await crawlerUtil.delay(1000);
-    }
-    await puppeteerKeyboardUtil.clearInput(page, inputSelector);
-    await puppeteerKeyboardUtil.type(page, inputSelector, keyword);
-    await puppeteerKeyboardUtil.typeAndWaitNetworkIdle(page, inputSelector, 'Enter');
-    await crawlerUtil.waitRandom(page, 1, 3);
-  }
+  /**
+   * 아무 말이나 쇼핑에서 검색해보고 목록을 훑다가 닫는다.
+   *
+   * 예전에는 쇼핑 검색 주소를 그대로 치고 들어갔다. 그러면 "쇼핑 서비스 접속이 일시적으로
+   * 제한되었습니다" 를 맞으므로, 상품을 찾을 때와 똑같이 통합검색에서 검색하고 쇼핑 탭을 눌러 들어간다.
+   * 쇼핑 탭은 새 탭으로 열리니 다 보고 나면 닫아서 원래 화면으로 돌아온다.
+   */
+  async searchRandomShopping({ browser, page, setting, isMobile }: { browser: Browser; page: Page; setting: any; isMobile: boolean }) {
+    if (setting?.shoppingRandomSearch !== 'Y') return;
 
-  async searchRandomShopping({ page, userMe, isMobile }: { page: Page; userMe: any; isMobile: boolean }) {
-    if (userMe?.shoppingRandomSearch !== 'Y') return;
     const randomCount = random(1, 3);
     crawlerUtil.log(`쇼핑 랜덤검색을 총 ${randomCount}회 진행하겠습니다.`);
+
     for (let i = 0; i < randomCount; i++) {
       const randomWord = sample(WORDS)!;
-      crawlerUtil.log(`${randomWord} 키워드 쇼핑 랜덤 검색 시작`);
-      await this.goToShoppingPageIfNotShoppingPage({ page, isMobile, keyword: randomWord });
-      await this.searchShoppingKeyword({ page, keyword: randomWord, isMobile });
-      crawlerUtil.log(`${randomWord} 키워드 쇼핑 랜덤 검색 완료`);
+      crawlerUtil.log(`"${randomWord}" 쇼핑 랜덤 검색 시작`);
+      let shoppingPage: Page | undefined;
+      try {
+        await crawlerUtil.goto(page, isMobile ? NAVER_URL.MOBILE_MAIN : NAVER_URL.MAIN);
+        if (isMobile) {
+          await this.searchOnMobileMain(page, randomWord, 100);
+        } else {
+          await page.type('input[name="query"]', randomWord, { delay: 100 });
+          await page.keyboard.press('Enter');
+        }
+        await crawlerUtil.waitRandom(page, 1, 2);
+
+        const entry = await findShoppingEntryElement(page, isMobile, 10000);
+        if (!entry) {
+          crawlerUtil.log(`"${randomWord}" 검색 결과에 쇼핑 탭이 없어 건너뜁니다.`);
+          continue;
+        }
+
+        shoppingPage = await crawlerUtil.getNewPageByClick({ browser, page, linkElement: entry.element });
+        if (!shoppingPage) {
+          crawlerUtil.log(`"${randomWord}" 쇼핑 탭을 열지 못했습니다.`);
+          continue;
+        }
+
+        await crawlerUtil.waitTillHTMLRendered(shoppingPage).catch(() => {});
+        await crawlerUtil.autoScroll(shoppingPage, '', 200, 200, 3000).catch(() => {});
+        await crawlerUtil.waitRandom(shoppingPage, 2, 5);
+        crawlerUtil.log(`"${randomWord}" 쇼핑 랜덤 검색 완료`);
+      } catch (e: any) {
+        crawlerUtil.log(`"${randomWord}" 쇼핑 랜덤 검색 중 문제가 생겨 건너뜁니다: ${e?.message ?? e}`);
+      } finally {
+        await shoppingPage?.close().catch(() => {});
+        await page.bringToFront().catch(() => {});
+      }
     }
   }
 

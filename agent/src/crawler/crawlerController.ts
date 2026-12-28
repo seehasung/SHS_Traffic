@@ -396,6 +396,10 @@ class CrawlerController {
 
     // 상위로직13: 랜덤 메뉴 클릭 → 1~3초 → 스크롤 → 1~3초 → 뒤로
     await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 1, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 1, maxWaitTimeAfterScroll: 3 });
+    if (shouldStop()) throw new Error('CANCELLED');
+
+    // 설정에서 "쇼핑랜덤서핑 = 추가함" 일 때만. 상품을 찾으러 가기 직전에 쇼핑을 몇 번 둘러본다.
+    await imitateService.searchRandomShopping({ browser: this.browser, page: this.page, setting: this.setting, isMobile });
   }
 
   /**
