@@ -145,6 +145,14 @@ const extractProductNumberByHtmlElement = (htmlElement: Element): string => {
   return number;
 };
 
+/**
+ * 쇼핑 검색창이 그려지기를 기다리는 한도.
+ *
+ * 결과 화면이라면 검색창은 반드시 있는 것이라, 느린 회선에서도 뜰 때까지 기다리는 편이 낫다.
+ * 중간에 창이 닫히거나 로그인 화면으로 넘어가면 이 시간을 다 쓰지 않고 바로 그만둔다.
+ */
+const SEARCH_BOX_WAIT_MS = 60000;
+
 class KnowledgeService {
   /** 상품 페이지를 연 뒤 실제로 그 상품에 도착했는지 확인한다. */
   private async getProductDestination<T extends Page | undefined>(page: T): Promise<T> {
@@ -207,10 +215,16 @@ class KnowledgeService {
     }
   }
 
-  /** 요소가 나타날 때까지 기다린다. 끝내 없으면 null 이고 예외는 던지지 않는다. */
+  /**
+   * 요소가 나타날 때까지 기다린다. 끝내 없으면 null 이고 예외는 던지지 않는다.
+   *
+   * 화면이 다 그려지기 전에는 셀렉터가 빗나가므로 넉넉히 기다린다. 다만 그사이 창이 닫혔거나
+   * 로그인 화면으로 넘어갔다면 더 기다려 봐야 소용없으니 바로 그만둔다.
+   */
   private async _waitForElement(page: Page, selector: string, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (page.isClosed() || isNaverProductLoginRedirect(page.url())) return null;
       const found = await page.$(selector).catch(() => null);
       if (found) return found;
       await crawlerUtil.delay(500);
@@ -279,7 +293,10 @@ class KnowledgeService {
       '[class*="searchInput_has_keyword"] input,#input_text,input[name=query],input[type=search]';
 
     try {
-      const searchBox = await page.$(searchInputSelector);
+      // 탭이 막 열린 직후라 아직 안 그려져 있을 때가 많다. 한 번만 찾아보고 포기하면 검색을
+      // 아예 보내지 못한 채 "네이버 가격비교" 결과 화면에 그대로 머문다. 느린 회선에서도 뜨도록
+      // 넉넉히 기다린다. 검색창은 결과 화면이면 반드시 있는 것이라 기다릴 값어치가 있다.
+      const searchBox = await this._waitForElement(page, searchInputSelector, SEARCH_BOX_WAIT_MS);
       if (!searchBox) {
         crawlerUtil.log('쇼핑 화면에서 검색창을 찾지 못했습니다.');
         return;
@@ -319,21 +336,23 @@ class KnowledgeService {
   }
 
   /**
-   * 로그인 화면에서 왔던 화면으로 되돌아간다.
+   * 로그인 화면에서 왔던 화면으로 되돌아간다. 돌아갈 데가 없으면 false.
    *
    * 로그인 화면으로 가는 길에 중간 주소를 한 번 더 거칠 때가 있어, 아직 로그인 화면이면 한 번 더 뒤로 간다.
+   * 쇼핑 탭이 열리자마자 로그인 화면이었다면 그 탭에는 돌아갈 이력이 아예 없다.
    */
-  private async _goBackFromLoginWall(page: Page) {
+  private async _goBackFromLoginWall(page: Page): Promise<boolean> {
     for (let i = 0; i < 2 && isNaverProductLoginRedirect(page.url()); i++) {
       try {
         await page.goBack({ waitUntil: 'domcontentloaded' });
       } catch (e: any) {
         crawlerUtil.log(`뒤로 가지 못했습니다: ${e?.message ?? e}`);
-        return;
+        return false;
       }
       await crawlerUtil.waitRandom(page, 1, 2).catch(() => {});
       await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
     }
+    return true;
   }
 
   /** 쇼핑 검색창 검색이 로그인 화면으로 튕겼을 때 되돌아가 다시 해보는 횟수. */
@@ -351,17 +370,23 @@ class KnowledgeService {
    * 그대로 통과한다. 왜 두 번째는 통과하는지는 네이버만 알지만 재현되는 길이라 그대로 따라 한다.
    */
   private async _searchResultKeyword(page: Page, keyword: string) {
+    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+
     const tries = KnowledgeService.SHOPPING_SEARCH_TRIES;
     for (let attempt = 1; attempt <= tries; attempt++) {
       crawlerUtil.log(`"${keyword}" 검색${attempt > 1 ? ` (${attempt}번째)` : ''}`);
       await this._submitKeywordInShoppingSearchBox(page, keyword);
       if (this._isShoppingSearchResultUrl(page.url(), keyword)) return;
+      if (attempt === tries) break;
 
-      // 로그인 화면이 아닌 다른 이유로 못 갔으면 다시 해도 같은 자리다.
-      if (!isNaverProductLoginRedirect(page.url()) || attempt === tries) break;
-
-      crawlerUtil.log(`로그인 화면으로 넘어갔습니다. 뒤로 가서 다시 검색하겠습니다. (${attempt}/${tries})`);
-      await this._goBackFromLoginWall(page);
+      if (isNaverProductLoginRedirect(page.url())) {
+        crawlerUtil.log(`로그인 화면으로 넘어갔습니다. 뒤로 가서 다시 검색하겠습니다. (${attempt}/${tries})`);
+        // 돌아갈 화면이 없으면 같은 자리에서 다시 쳐 봐야 똑같다. 바깥에서 새 프로필·새 IP 로 다시 하게 둔다.
+        if (!(await this._goBackFromLoginWall(page))) break;
+      } else {
+        crawlerUtil.log(`검색이 보내지지 않았습니다. 다시 해보겠습니다. (${attempt}/${tries})`);
+        await crawlerUtil.waitRandom(page, 1, 2).catch(() => {});
+      }
     }
 
     throw new Error(`쇼핑 검색창으로 결과 화면에 가지 못했습니다. (현재: ${page.url()})`);
@@ -1157,6 +1182,10 @@ class KnowledgeService {
     let totalShoppingDetailPage: Page | undefined;
 
     if (!shoppingResultPage) return { shoppingResultPage };
+
+    // 쇼핑 탭을 눌렀는데 로그인 화면이 열렸으면 그 탭에서 할 수 있는 게 없다. 새로 연 탭이라
+    // 뒤로 갈 이력도 없다. 여기서 바로 올려 새 프로필·새 IP 로 같은 상품을 다시 하게 한다.
+    await this.assertNotLoginRedirectBeforeProductClick(shoppingResultPage, 'shoppingTab');
 
     // 가격비교 전용: 쇼핑 화면 안에서 실제 키워드로 다시 검색
     if (isSpecial) {
