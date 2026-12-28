@@ -185,17 +185,158 @@ class KnowledgeService {
   }
 
   /** 쇼핑(가격비교·플러스스토어) 화면 안의 검색창에서 다시 검색한다. */
-  /** 주소가 쇼핑 검색 결과 화면인지. 쇼핑 홈(/home)은 결과 화면이 아니다. */
-  private _isShoppingSearchResultUrl(url: string | undefined): boolean {
+  /**
+   * 주소가 그 키워드의 쇼핑 검색 결과 화면인지. 쇼핑 홈(/home)은 결과 화면이 아니다.
+   *
+   * 키워드까지 맞춰 보는 이유가 있다. 가격비교2·+스토어는 "네이버 가격비교" 결과 화면으로 들어와서
+   * 거기서 타겟 키워드를 다시 검색한다. 주소에 query 가 있는지만 보면 들어오자마자 통과해 버려서,
+   * 재검색이 실제로 됐는지 알 수 없다.
+   */
+  private _isShoppingSearchResultUrl(url: string | undefined, keyword?: string): boolean {
     if (!url) return false;
     try {
       const parsed = new URL(url);
       if (!/(^|\.)shopping\.naver\.com$/.test(parsed.hostname)) return false;
-      return parsed.pathname.includes('/search') && !!parsed.searchParams.get('query');
+      if (!parsed.pathname.includes('/search')) return false;
+      const query = parsed.searchParams.get('query');
+      if (!query) return false;
+      return !keyword || query.trim() === keyword.trim();
     } catch {
       return false;
     }
   }
+
+  /** 요소가 나타날 때까지 기다린다. 끝내 없으면 null 이고 예외는 던지지 않는다. */
+  private async _waitForElement(page: Page, selector: string, timeoutMs: number) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const found = await page.$(selector).catch(() => null);
+      if (found) return found;
+      await crawlerUtil.delay(500);
+    }
+    return null;
+  }
+
+  /**
+   * 링크를 눌러 같은 탭에서 이동한다.
+   *
+   * 이동이 끝내 안 와도 새로고침은 하지 않는다. 쇼핑 화면 새로고침이야말로 네이버가 로그인 화면으로
+   * 돌려세우는 동작이라, 멈춘 채로 다음 단계가 판단하게 두는 편이 낫다.
+   */
+  private async _clickAndWaitNavigation(page: Page, element: ElementHandle<Element>, timeoutMs = 30000) {
+    await element.evaluate((el: any) => el?.setAttribute('target', '_self')).catch(() => {});
+    await Promise.all([
+      element.click(),
+      page.waitForNavigation({ waitUntil: 'networkidle2', timeout: timeoutMs }),
+    ]).catch((e: any) => crawlerUtil.log(`링크를 누른 뒤 이동을 기다리다 멈췄습니다: ${e?.message ?? e}`));
+    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+  }
+
+  /**
+   * 쇼핑 검색 결과 화면 위쪽의 "N+스토어 검색결과 전환" 을 눌러 +스토어 결과로 넘어간다.
+   *
+   * +스토어도 가격비교 화면으로 들어온 뒤 여기를 거친다. 주소를 직접 치고 들어가면 쇼핑 접속이
+   * 일시 제한되므로, 화면에 놓인 이 링크를 누르는 것이 유일한 길이다.
+   */
+  private async _switchToPlusStoreSearch(page: Page): Promise<void> {
+    const selector =
+      'a[class*=_gnbContent_link_search],a[href*="search.shopping.naver.com/ns/search?query="]';
+    const link = await this._waitForElement(page, selector, 10000);
+    if (!link) {
+      crawlerUtil.log('플러스스토어 전환 링크를 찾지 못했습니다. 지금 화면 그대로 진행하겠습니다.');
+      return;
+    }
+
+    await link.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+    await crawlerUtil.delay(500);
+    await this._clickAndWaitNavigation(page, link);
+    crawlerUtil.log(`플러스스토어 검색결과로 넘어왔습니다. (현재: ${page.url()})`);
+  }
+
+  /** 지금 초점이 글자를 칠 수 있는 칸에 가 있는지. */
+  private async _hasTypingFocus(page: Page): Promise<boolean> {
+    return page
+      .evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el) return false;
+        const tag = el.tagName.toLowerCase();
+        return tag === 'input' || tag === 'textarea' || el.isContentEditable;
+      })
+      .catch(() => false);
+  }
+
+  /**
+   * 쇼핑 화면 검색창에 키워드를 넣고 보낸다. 결과 판단은 부른 쪽에서 주소로 한다.
+   *
+   * 검색창을 누르는 것은 화면 이동이 아니다. 쇼핑 홈은 주소 뒤에 #SEARCH_LAYER 만 붙이고
+   * 검색 레이어를 띄운다. 그래서 이동을 기다리는 클릭을 쓰면 1분을 꼬박 기다렸다가 실패로 보고
+   * 새로고침까지 해 버리는데, 쇼핑 화면 새로고침이야말로 네이버가 로그인 화면으로 돌려세우는
+   * 바로 그 동작이다. 여기서는 누르기만 하고 이동은 엔터 뒤에만 기다린다.
+   */
+  private async _submitKeywordInShoppingSearchBox(page: Page, keyword: string) {
+    const searchInputSelector =
+      '[class*="searchInput_has_keyword"] input,#input_text,input[name=query],input[type=search]';
+
+    try {
+      const searchBox = await page.$(searchInputSelector);
+      if (!searchBox) {
+        crawlerUtil.log('쇼핑 화면에서 검색창을 찾지 못했습니다.');
+        return;
+      }
+
+      await searchBox.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await searchBox.click();
+      await crawlerUtil.waitRandom(page, 1, 2);
+
+      // 레이어가 열리면 그 안의 입력칸으로 초점이 넘어간다. 레이어 쪽 칸을 셀렉터로 집으려 하면
+      // 뒤에 가려진 원래 칸을 잡기 쉬우니, 초점이 가 있는 칸에 그대로 친다.
+      if (!(await this._hasTypingFocus(page))) {
+        await searchBox.focus().catch(() => {});
+      }
+      if (!(await this._hasTypingFocus(page))) {
+        crawlerUtil.log('검색창에 초점이 가지 않았습니다.');
+        return;
+      }
+
+      // 앞 시도에서 넣은 글자가 남아 있으면 키워드가 두 번 겹쳐 들어간다. 전부 고르고 덮어쓴다.
+      await page.keyboard.down('Control');
+      await page.keyboard.press('KeyA');
+      await page.keyboard.up('Control');
+      await page.keyboard.type(keyword, { delay: 100 });
+      await crawlerUtil.waitRandom(page, 1, 2);
+
+      // 엔터는 진짜 화면 이동이다. 여기서만 기다리고, 안 와도 새로고침하지 않는다.
+      await Promise.all([
+        page.keyboard.press('Enter'),
+        page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }),
+      ]).catch(() => {});
+    } catch (e: any) {
+      crawlerUtil.log(`검색창에 키워드를 넣는 중 문제가 발생했습니다: ${e.message}`);
+    }
+
+    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+  }
+
+  /**
+   * 로그인 화면에서 왔던 화면으로 되돌아간다.
+   *
+   * 로그인 화면으로 가는 길에 중간 주소를 한 번 더 거칠 때가 있어, 아직 로그인 화면이면 한 번 더 뒤로 간다.
+   */
+  private async _goBackFromLoginWall(page: Page) {
+    for (let i = 0; i < 2 && isNaverProductLoginRedirect(page.url()); i++) {
+      try {
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+      } catch (e: any) {
+        crawlerUtil.log(`뒤로 가지 못했습니다: ${e?.message ?? e}`);
+        return;
+      }
+      await crawlerUtil.waitRandom(page, 1, 2).catch(() => {});
+      await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+    }
+  }
+
+  /** 쇼핑 검색창 검색이 로그인 화면으로 튕겼을 때 되돌아가 다시 해보는 횟수. */
+  private static readonly SHOPPING_SEARCH_TRIES = 3;
 
   /**
    * 쇼핑 화면 안에서 키워드를 다시 검색한다.
@@ -204,32 +345,23 @@ class KnowledgeService {
    * 쇼핑 "홈"이고, 여기서 실제 키워드를 한 번 더 검색해야 결과 목록이 나온다.
    * 검색창을 못 찾거나 눌러도 이동하지 않으면 그 뒤 단계가 통째로 헛도므로 여기서 바로 실패로 만든다.
    * 검색 주소를 직접 치고 들어가면 쇼핑 접속이 일시 제한되므로 그 길은 쓰지 않는다.
+   *
+   * 첫 검색은 로그인 화면으로 튕길 때가 잦다. 손으로 해보면 뒤로 가서 같은 키워드를 다시 치는 것만으로
+   * 그대로 통과한다. 왜 두 번째는 통과하는지는 네이버만 알지만 재현되는 길이라 그대로 따라 한다.
    */
   private async _searchResultKeyword(page: Page, keyword: string) {
-    crawlerUtil.log(`"${keyword}" 검색`);
-    const searchInputSelector =
-      '[class*="searchInput_has_keyword"] input,#input_text,input[name=query],input[type=search]';
+    const tries = KnowledgeService.SHOPPING_SEARCH_TRIES;
+    for (let attempt = 1; attempt <= tries; attempt++) {
+      crawlerUtil.log(`"${keyword}" 검색${attempt > 1 ? ` (${attempt}번째)` : ''}`);
+      await this._submitKeywordInShoppingSearchBox(page, keyword);
+      if (this._isShoppingSearchResultUrl(page.url(), keyword)) return;
 
-    try {
-      const searchInput = await page.$(searchInputSelector);
-      if (searchInput) {
-        await crawlerUtil.clickByElemHandle(page, searchInput);
-        await crawlerUtil.waitRandom(page, 1, 2);
-        await crawlerUtil.clickByElemHandle(page, searchInput);
-        await page.type(searchInputSelector, keyword, { delay: 100 });
-        await page.keyboard.press('Enter');
-        await crawlerUtil.waitRandom(page, 1, 2);
-        const searchBtn = await page.$('[class*="searchInput_button_search"]');
-        if (searchBtn) await crawlerUtil.clickByElemHandle(page, searchBtn);
-      } else {
-        crawlerUtil.log('쇼핑 화면에서 검색창을 찾지 못했습니다.');
-      }
-    } catch (e: any) {
-      crawlerUtil.log(`검색창에 키워드를 넣는 중 문제가 발생했습니다: ${e.message}`);
+      // 로그인 화면이 아닌 다른 이유로 못 갔으면 다시 해도 같은 자리다.
+      if (!isNaverProductLoginRedirect(page.url()) || attempt === tries) break;
+
+      crawlerUtil.log(`로그인 화면으로 넘어갔습니다. 뒤로 가서 다시 검색하겠습니다. (${attempt}/${tries})`);
+      await this._goBackFromLoginWall(page);
     }
-
-    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
-    if (this._isShoppingSearchResultUrl(page.url())) return;
 
     throw new Error(`쇼핑 검색창으로 결과 화면에 가지 못했습니다. (현재: ${page.url()})`);
   }
@@ -547,24 +679,43 @@ class KnowledgeService {
    * 것이라 눌러도 번호만 바뀌고 목록이 오지 않는다. 이미지형에서는 같은 흐름이 그대로 통한다.
    * 왜 다른지는 네이버만 알지만, 손으로 확인한 결과라 이 길로 간다.
    */
-  private async _switchToImageView(page: Page): Promise<void> {
+  /** 지금 화면에 이미지형 목록이 떠 있는지. 버튼의 class 를 읽어 짐작하는 것보다 확실하다. */
+  private async _isImageViewShown(page: Page): Promise<boolean> {
+    return (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) !== null;
+  }
+
+  private async _switchToImageView(page: Page, timeoutMs = 10000): Promise<void> {
     try {
-      const button = await page.$('a[class*=subFilter_btn_image]');
-      if (!button) {
-        crawlerUtil.log('보기 방식 버튼이 없습니다. 지금 보기 그대로 진행하겠습니다.');
+      if (await this._isImageViewShown(page)) {
+        crawlerUtil.log('이미 이미지형으로 보고 있습니다.');
         return;
       }
-      if (await button.evaluate((el: any) => /active/.test(String(el.className || '')))) {
-        crawlerUtil.log('이미 이미지형으로 보고 있습니다.');
+
+      // 검색을 막 보낸 뒤에는 보기 방식 줄이 아직 안 그려져 있다. 한 번만 찾아보고 포기하면
+      // 리스트형 그대로 남아 2페이지에서 막히므로, 나타날 때까지 잠깐 기다린다.
+      const deadline = Date.now() + timeoutMs;
+      let button: ElementHandle<Element> | null = null;
+      while (Date.now() < deadline) {
+        button = await page.$('a[class*=subFilter_btn_image],button[class*=subFilter_btn_image]').catch(() => null);
+        if (button) break;
+        await crawlerUtil.delay(500);
+      }
+      if (!button) {
+        crawlerUtil.log('보기 방식 버튼을 찾지 못했습니다. 리스트형에서는 2페이지가 오지 않을 수 있습니다.');
         return;
       }
 
       await button.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
       await crawlerUtil.delay(500);
       await button.click();
-      crawlerUtil.log('상품 보기를 이미지형으로 바꿨습니다.');
       await crawlerUtil.waitRandom(page, 2, 4).catch(() => {});
       await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+
+      if (await this._isImageViewShown(page)) {
+        crawlerUtil.log('상품 보기를 이미지형으로 바꿨습니다.');
+      } else {
+        crawlerUtil.log('이미지형 버튼을 눌렀지만 목록이 바뀌지 않았습니다. 그대로 진행하겠습니다.');
+      }
     } catch (e: any) {
       crawlerUtil.log(`보기 방식을 바꾸지 못했습니다. 그대로 진행하겠습니다: ${e?.message ?? e}`);
     }
@@ -934,26 +1085,16 @@ class KnowledgeService {
   /**
    * 통합검색 결과에서 쇼핑 영역으로 들어가는 링크 후보를 우선순위대로 만든다.
    *
-   * 일반(가격비교1)은 탭 바의 "쇼핑" 탭이다. 이 탭의 href 는 /p/crd/rd 로 시작하는 클릭 추적 링크이고
+   * 어느 모드든 탭 바의 "쇼핑" 탭이다. 이 탭의 href 는 /p/crd/rd 로 시작하는 클릭 추적 링크이고
    * 진짜 목적지는 u= 파라미터 안에 퍼센트 인코딩되어 들어있다. 평문 주소는 cru 속성에만 있다.
-   * 가격비교2/+스토어는 탭이 아니라 결과 최상단 서비스 바로가기 카드이고, 거기엔 평문 href 가 그대로 있다.
+   *
+   * 가격비교2/+스토어는 예전에 결과 최상단의 서비스 바로가기 카드로 들어갔다. 그 카드는 쇼핑 "홈"
+   * 으로 떨어지는데, 홈 검색창은 누르면 화면 이동 없이 검색 레이어만 열려서 키워드를 넣기가 까다롭다.
+   * 쇼핑 탭으로 들어가면 도착한 자리가 이미 검색 결과 화면이라 검색창이 그대로 놓여 있다.
    */
-  private _shoppingEntrySelectors(opts: { isMobile: boolean; isSpecial: boolean; isPlus: boolean }): string[] {
-    const { isMobile, isSpecial, isPlus } = opts;
-    if (isPlus) {
-      return [
-        'a[href^="https://shopping.naver.com/ns/home"]',
-        'a[href*="shopping.naver.com/ns/home"]',
-      ];
-    }
-    if (isSpecial) {
-      return [
-        'a[href^="https://search.shopping.naver.com/home"]',
-        'a[href*="search.shopping.naver.com/home"]',
-      ];
-    }
+  private _shoppingEntrySelectors(opts: { isMobile: boolean }): string[] {
     // "//" 를 붙여야 search 가 msearch 에 섞여 걸리지 않는다.
-    const host = isMobile ? 'msearch.shopping.naver.com' : 'search.shopping.naver.com';
+    const host = opts.isMobile ? 'msearch.shopping.naver.com' : 'search.shopping.naver.com';
     return [
       `a[role=tab][cru*="//${host}/search"]`,
       `a[role=tab][href*="%2F%2F${host}%2Fsearch"]`,
@@ -975,11 +1116,10 @@ class KnowledgeService {
   /** 쇼핑 진입 링크를 찾을 때까지 후보 셀렉터를 번갈아 확인한다. */
   private async _findShoppingEntryElement(
     page: Page,
-    opts: { isMobile: boolean; isSpecial: boolean; isPlus: boolean },
+    opts: { isMobile: boolean },
     timeoutMs = 30000,
   ): Promise<{ element: ElementHandle<Element>; selector: string } | null> {
     const selectors = this._shoppingEntrySelectors(opts);
-    const isTab = !opts.isSpecial && !opts.isPlus;
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
@@ -987,10 +1127,8 @@ class KnowledgeService {
         const element = await page.$(selector).catch(() => null);
         if (element) return { element, selector };
       }
-      if (isTab) {
-        const byLabel = await this._findShoppingTabByLabel(page).catch(() => null);
-        if (byLabel) return { element: byLabel, selector: 'a[role=tab] (텍스트 "쇼핑")' };
-      }
+      const byLabel = await this._findShoppingTabByLabel(page).catch(() => null);
+      if (byLabel) return { element: byLabel, selector: 'a[role=tab] (텍스트 "쇼핑")' };
       await crawlerUtil.delay(500);
     }
     return null;
@@ -1013,8 +1151,9 @@ class KnowledgeService {
     const url = isMobile ? NAVER_URL.MOBILE_MAIN : NAVER_URL.MAIN;
     const isPlus = setting.storeType === 'plus';
     const isSpecial = setting.storeType === 'special';
-    let searchKeyword = isSpecial ? '네이버 가격비교' : keyword;
-    searchKeyword = isPlus ? '네이버 플러스스토어' : searchKeyword;
+    // 가격비교2·+스토어는 타겟 키워드를 통합검색에 바로 치지 않는다. 가격비교 화면으로 먼저 들어간 뒤
+    // 그 안에서 다시 검색한다. +스토어는 그 사이에 N+스토어 전환을 한 번 더 거친다.
+    const searchKeyword = isSpecial || isPlus ? '네이버 가격비교' : keyword;
 
     try {
       await crawlerUtil.goto(page, url);
@@ -1025,7 +1164,7 @@ class KnowledgeService {
 
     await crawlerUtil.waitRandom(page, 1, 2);
 
-    const shoppingEntry = await this._findShoppingEntryElement(page, { isMobile, isSpecial, isPlus });
+    const shoppingEntry = await this._findShoppingEntryElement(page, { isMobile });
     if (!shoppingEntry) {
       await this.assertNotLoginRedirectBeforeProductClick(page, 'searchResult');
       throw new Error('쇼핑탭을 찾지 못했습니다.');
@@ -1090,6 +1229,7 @@ class KnowledgeService {
     if (isPlus) {
       crawlerUtil.log('플러스스토어 검색으로 진입합니다.');
       try {
+        await this._switchToPlusStoreSearch(shoppingResultPage!);
         await this._searchResultKeyword(shoppingResultPage!, keyword);
         await crawlerUtil.waitTillHTMLRendered(shoppingResultPage!);
       } catch (e: any) {
@@ -1187,10 +1327,19 @@ class KnowledgeService {
       // 이미지형 목록이 먼저다. 리스트형에서는 2페이지가 오지 않아 이미지형으로 바꿔 두기 때문이다.
       // 그래도 리스트형으로 남아 있을 때가 있으니 예전 셀렉터도 뒤에 남겨 둔다.
       let items: ElementHandle<Element>[] = [];
-      for (const itemsSelector of ['ul[class*=imgList_search_list] > li', '*[class*=basicList_list_basis] > div > div']) {
+      let listKind = '';
+      for (const [kind, itemsSelector] of [
+        ['이미지형', 'ul[class*=imgList_search_list] > li'],
+        ['리스트형', '*[class*=basicList_list_basis] > div > div'],
+      ] as const) {
         items = (await shoppingResultPage?.$$(itemsSelector)) ?? [];
-        if (items.length > 0) break;
+        if (items.length > 0) {
+          listKind = kind;
+          break;
+        }
       }
+      // 리스트형으로 남아 있으면 다음 페이지에서 418 로 막힌다. 막히고 나서 추측하지 않도록 미리 알린다.
+      if (listKind === '리스트형') crawlerUtil.log('[진단] 목록이 리스트형입니다. 다음 페이지가 오지 않을 수 있습니다.');
       // 지금 모바일 쇼핑 목록은 구조가 달라 위 셀렉터로 잡히지 않는다. 하나도 없을 때만 모바일용 셀렉터를 쓴다.
       if (items.length === 0 && isMobile) items = await this._findMobileProductItems(shoppingResultPage!);
       const listSignature = items.length > 0 ? await this._readListSignature(items) : '';
@@ -1599,23 +1748,54 @@ class KnowledgeService {
     }
   }
 
-  async 타겟스토어랜덤상품클릭({ page, setting, minWaitTime, maxWaitTime }: { page: Page; setting: any; minWaitTime: number; maxWaitTime: number }) {
+  /**
+   * 글자가 꼭 맞으면서 화면에 보이는 누를 거리를 찾는다.
+   *
+   * 스마트스토어는 클래스 이름이 수시로 바뀌어서 클래스로 집으면 얼마 못 간다. 버튼에 적힌 글자는
+   * 잘 바뀌지 않으니 그걸 기준으로 삼는다.
+   */
+  private async _findClickableByText(page: Page, text: string): Promise<ElementHandle<Element> | null> {
+    const handle = await page.evaluateHandle((wanted: string) => {
+      const nodes = Array.from(document.querySelectorAll('a,button'));
+      return (
+        nodes.find((el) => {
+          if ((el.textContent || '').replace(/\s+/g, ' ').trim() !== wanted) return false;
+          const rect = (el as HTMLElement).getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        }) ?? null
+      );
+    }, text);
+    const element = handle.asElement() as ElementHandle<Element> | null;
+    if (!element) await handle.dispose();
+    return element;
+  }
+
+  async 타겟스토어랜덤상품클릭({ page, minWaitTime, maxWaitTime }: { page: Page; setting: any; minWaitTime: number; maxWaitTime: number }) {
     try {
       if (!this.isSmartStore(page)) return;
       crawlerUtil.log('[타겟스토어랜덤상품클릭] 시작');
-      const selector = setting.pageType === 'pc' ? '*[class*="lst.product"]' : '*[class*="lst.list"]';
-      await page.waitForSelector(selector);
-      const elements = await page.$$(selector);
-      const randomElement = sample(elements);
-      if (!randomElement) {
-        return crawlerUtil.log('[타겟스토어랜덤상품클릭] 실패: 상품을 선택하지 못했습니다.');
+
+      // 예전에는 클릭 집계 코드(lst.product)를 클래스처럼 찾았다. 그런 클래스는 없어서 늘 빗나갔고,
+      // 셀렉터를 30초 기다리다 실패하는 바람에 체류 시간만 버렸다. 스토어 어느 화면이든 상품 링크는
+      // /products/ 를 달고 있으니 그걸로 고른다.
+      const here = page.url().split('?')[0];
+      const candidates: ElementHandle<Element>[] = [];
+      for (const link of await page.$$('a[href*="/products/"]')) {
+        const href = await link.evaluate((el: any) => el.href).catch(() => '');
+        if (href && href.split('?')[0] !== here) candidates.push(link);
       }
-      await randomElement.focus();
-      const href = await randomElement.evaluate((x: any) => x.href);
-      await page.goto(href, { waitUntil: 'networkidle2' });
+
+      const randomElement = sample(candidates);
+      if (!randomElement) {
+        return crawlerUtil.log('[타겟스토어랜덤상품클릭] 실패: 지금 보고 있는 상품 말고는 고를 게 없습니다.');
+      }
+
+      // 주소를 직접 치고 들어가면 눌러서 왔다는 흔적이 남지 않는다. 링크를 눌러 들어간다.
+      await randomElement.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await crawlerUtil.delay(500);
+      await this._clickAndWaitNavigation(page, randomElement);
       await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
-      console.log(`${href}로 이동`);
-      crawlerUtil.log('[타겟스토어랜덤상품클릭] 완료');
+      crawlerUtil.log(`[타겟스토어랜덤상품클릭] 완료 (현재: ${page.url()})`);
     } catch (e: any) {
       crawlerUtil.log(`[타겟스토어랜덤상품클릭] 에러: ${e.message}`);
     }
@@ -1625,11 +1805,20 @@ class KnowledgeService {
     try {
       if (!this.isSmartStore(page)) return;
       crawlerUtil.log('[타겟스토어장바구니클릭] 시작');
-      const selector = '*[class*="pcs.cart"]';
+
+      // 예전 셀렉터(pcs.cart)는 클릭 집계 코드지 클래스가 아니라 맞을 수가 없었다. 버튼에 적힌
+      // 글자는 잘 바뀌지 않으니 그걸로 찾는다.
+      const cartButton = await this._findClickableByText(page, '장바구니');
+      if (!cartButton) {
+        return crawlerUtil.log('[타겟스토어장바구니클릭] 장바구니 버튼을 찾지 못했습니다.');
+      }
+      await cartButton.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await crawlerUtil.delay(500);
+
       // 원래 동작은 "얼럿이 뜨고 확인될 때까지" 기다린다. 얼럿이 아예 안 뜨면 영원히 멈추므로,
       // 30초가 지나면 기다리기를 그만두고 다음 단계로 넘어간다.
       await Promise.race([
-        crawlerUtil.clickDialogOpenAndWaitAccepted(page, selector),
+        crawlerUtil.clickDialogOpenAndWaitAccepted(page, cartButton),
         crawlerUtil.delay(30000),
       ]);
       await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
@@ -1664,21 +1853,32 @@ class KnowledgeService {
     }
   }
 
-  async 로그인버튼클릭({ page, setting, minWaitTime, maxWaitTime }: { page: Page; setting: any; minWaitTime: number; maxWaitTime: number }) {
+  async 로그인버튼클릭({ page, minWaitTime, maxWaitTime }: { page: Page; setting: any; minWaitTime: number; maxWaitTime: number }) {
     try {
       if (!this.isSmartStore(page)) return;
       crawlerUtil.log('[네이버 로그인 버튼 클릭] 시작');
-      if (setting.pageType === 'pc') {
-        await crawlerUtil.clickBySelector(page, '#gnb_login_button');
-        await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
+
+      // 머리말의 로그인 자리는 화면마다 생김새가 달라서 id 하나로는 못 잡는다. 있으면 그걸 쓰고,
+      // 없거나 숨어 있으면 "로그인" 이라고 적힌 자리를 찾는다.
+      let loginButton = await page.$('#gnb_login_button');
+      if (loginButton) {
+        const visible = await loginButton
+          .evaluate((el: any) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          })
+          .catch(() => false);
+        if (!visible) loginButton = null;
       }
-      if (setting.pageType === 'mobile') {
-        const menuSelector = '*[class*="link.menu"]';
-        await page.waitForSelector(menuSelector);
-        await page.click(menuSelector);
-        await crawlerUtil.clickBySelector(page, '*[class*="link.login"]');
-        await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
+      if (!loginButton) loginButton = await this._findClickableByText(page, '로그인');
+      if (!loginButton) {
+        return crawlerUtil.log('[네이버 로그인 버튼 클릭] 로그인 버튼을 찾지 못했습니다.');
       }
+
+      await loginButton.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await crawlerUtil.delay(500);
+      await this._clickAndWaitNavigation(page, loginButton);
+      await crawlerUtil.waitRandom(page, minWaitTime, maxWaitTime);
       crawlerUtil.log('[네이버 로그인 버튼 클릭] 완료');
     } catch (e: any) {
       crawlerUtil.log(`[로그인버튼클릭] 에러: ${e.message}`);
