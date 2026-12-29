@@ -138,7 +138,10 @@ function showLoginWindow() {
   .badge.idle{background:#e2e8f0;color:#4a5568}
   .badge.running{background:#bee3f8;color:#2a4365}
   .badge.stopping{background:#fefcbf;color:#744210}
+  .badge.paused{background:#feebc8;color:#7b341e}
   .btn-start{padding:6px 16px;border:none;border-radius:6px;background:#38a169;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
+  .btn-pause{padding:6px 16px;border:none;border-radius:6px;background:#dd6b20;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
+  .btn-resume{padding:6px 16px;border:none;border-radius:6px;background:#3182ce;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
   .btn-stop{padding:6px 16px;border:none;border-radius:6px;background:#e53e3e;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
   .btn-disconnect{padding:6px 12px;border:1px solid #cbd5e0;border-radius:6px;background:transparent;color:#4a5568;font-size:12px;cursor:pointer;margin-left:auto}
   .tabs{display:flex;gap:4px;margin-bottom:8px}
@@ -192,6 +195,8 @@ function showLoginWindow() {
       <span id="runner-badge" class="badge idle">대기 중</span>
       <span id="version-badge" style="font-size:10px;color:#a0aec0;margin-left:auto"></span>
       <button id="startBtn" class="btn-start" onclick="doStart()">작업 시작</button>
+      <button id="pauseBtn" class="btn-pause" onclick="doPause()" style="display:none">일시정지</button>
+      <button id="resumeBtn" class="btn-resume" onclick="doResume()" style="display:none">다시 실행</button>
       <button id="stopBtn" class="btn-stop" onclick="doStop()" style="display:none">작업 중지</button>
       <button class="btn-disconnect" onclick="doDisconnect()">연결 해제</button>
     </div>
@@ -339,20 +344,33 @@ function showLoginWindow() {
       const badge = document.getElementById('runner-badge');
       const startBtn = document.getElementById('startBtn');
       const stopBtn = document.getElementById('stopBtn');
+      const pauseBtn = document.getElementById('pauseBtn');
+      const resumeBtn = document.getElementById('resumeBtn');
+      function show(start, pause, resume, stop) {
+        startBtn.style.display = start ? 'inline-block' : 'none';
+        pauseBtn.style.display = pause ? 'inline-block' : 'none';
+        resumeBtn.style.display = resume ? 'inline-block' : 'none';
+        stopBtn.style.display = stop ? 'inline-block' : 'none';
+      }
       if (status === 'running') {
         badge.className = 'badge running'; badge.textContent = '실행 중';
-        startBtn.style.display = 'none'; stopBtn.style.display = 'inline-block';
+        show(false, true, false, true);
+      } else if (status === 'paused') {
+        badge.className = 'badge paused'; badge.textContent = '일시정지';
+        show(false, false, true, true);
       } else if (status === 'stopping') {
         badge.className = 'badge stopping'; badge.textContent = '정지 중';
-        startBtn.style.display = 'none'; stopBtn.style.display = 'none';
+        show(false, false, false, false);
       } else {
         badge.className = 'badge idle'; badge.textContent = '대기 중';
-        startBtn.style.display = 'inline-block'; stopBtn.style.display = 'none';
+        show(true, false, false, false);
       }
     });
 
     function doStart() { ipcRenderer.send('worker:start'); }
     function doStop() { ipcRenderer.send('worker:stop'); }
+    function doPause() { ipcRenderer.send('worker:pause'); }
+    function doResume() { ipcRenderer.send('worker:resume'); }
     function doDisconnect() {
       ipcRenderer.send('worker:disconnect');
       document.getElementById('login-section').style.display = 'block';
@@ -659,6 +677,15 @@ ipcMain.on('worker:start', () => {
 
 ipcMain.on('worker:stop', () => {
   workerClient?.requestStop();
+});
+
+// 일시정지는 이 PC 안에서만 끝난다. 서버에는 알리지 않고 브라우저도 닫지 않는다.
+ipcMain.on('worker:pause', () => {
+  workerClient?.pauseCrawler();
+});
+
+ipcMain.on('worker:resume', () => {
+  workerClient?.resumeCrawler();
 });
 
 ipcMain.on('worker:disconnect', () => {

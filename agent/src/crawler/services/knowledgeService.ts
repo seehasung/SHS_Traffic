@@ -268,6 +268,23 @@ class KnowledgeService {
     crawlerUtil.log(`플러스스토어 검색결과로 넘어왔습니다. (현재: ${page.url()})`);
   }
 
+  /**
+   * 엔터를 보낸 뒤 그 키워드의 결과 주소가 될 때까지 기다린다. 끝내 안 되면 false.
+   *
+   * 로그인 화면으로 넘어갔으면 더 기다릴 것이 없으니 바로 끝낸다.
+   */
+  private async _waitForSearchResultUrl(page: Page, keyword: string, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (page.isClosed()) return false;
+      const url = page.url();
+      if (this._isShoppingSearchResultUrl(url, keyword)) return true;
+      if (isNaverProductLoginRedirect(url)) return false;
+      await crawlerUtil.delay(500);
+    }
+    return false;
+  }
+
   /** 지금 초점이 글자를 칠 수 있는 칸에 가 있는지. */
   private async _hasTypingFocus(page: Page): Promise<boolean> {
     return page
@@ -323,11 +340,11 @@ class KnowledgeService {
       await page.keyboard.type(keyword, { delay: 100 });
       await crawlerUtil.waitRandom(page, 1, 2);
 
-      // 엔터는 진짜 화면 이동이다. 여기서만 기다리고, 안 와도 새로고침하지 않는다.
-      await Promise.all([
-        page.keyboard.press('Enter'),
-        page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }),
-      ]).catch(() => {});
+      // 엔터를 누른 뒤에는 "아무 이동"이 아니라 "그 키워드의 결과 주소"가 될 때까지 기다린다.
+      // 검색 레이어는 주소 뒤 #SEARCH_LAYER 를 붙였다 뗐다 하는데, 이것도 이동으로 쳐주기 때문에
+      // 이동만 기다리면 검색이 안 갔는데도 갔다고 착각하고 다음 단계로 넘어간다.
+      await page.keyboard.press('Enter').catch(() => {});
+      await this._waitForSearchResultUrl(page, keyword, 30000);
     } catch (e: any) {
       crawlerUtil.log(`검색창에 키워드를 넣는 중 문제가 발생했습니다: ${e.message}`);
     }
@@ -384,7 +401,8 @@ class KnowledgeService {
         // 돌아갈 화면이 없으면 같은 자리에서 다시 쳐 봐야 똑같다. 바깥에서 새 프로필·새 IP 로 다시 하게 둔다.
         if (!(await this._goBackFromLoginWall(page))) break;
       } else {
-        crawlerUtil.log(`검색이 보내지지 않았습니다. 다시 해보겠습니다. (${attempt}/${tries})`);
+        // 왜 안 갔는지는 그때 머문 주소가 거의 다 말해준다. 남겨두지 않으면 다음에 또 짐작해야 한다.
+        crawlerUtil.log(`검색이 보내지지 않았습니다. 다시 해보겠습니다. (${attempt}/${tries}) (현재: ${page.url()})`);
         await crawlerUtil.waitRandom(page, 1, 2).catch(() => {});
       }
     }

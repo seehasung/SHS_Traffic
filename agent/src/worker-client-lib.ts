@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
 import type { WorkerMessage, ServerToWorkerMessage, Settings, Knowledge, NaverAccount, CRankKnowledge } from '@shared/types';
+import { pauseGate } from './crawler/utils/pauseGate';
 
 interface WorkerClientOptions {
   serverUrl: string;
@@ -50,6 +51,9 @@ export class WorkerClient extends EventEmitter {
   private crankSettings: Settings | null = null;
   private isRunning = false;
   private isStopping = false;
+  private isPaused = false;
+  /** 감시(워치독)에게 "아직 살아 있다"고 알리는 손잡이. 작업이 도는 동안에만 들어 있다. */
+  private noteActivity: (() => void) | null = null;
   private progressCount = 0;
   private currentKeyword: string | null = null;
   private currentProductId: string | null = null;
@@ -157,6 +161,34 @@ export class WorkerClient extends EventEmitter {
       console.log('[Worker] 서버 연결 없음 → 로컬에서 직접 정지합니다.');
       void this.stopCrawler();
     }
+  }
+
+  /**
+   * 브라우저를 그대로 둔 채 다음 동작만 붙잡아 둔다.
+   *
+   * 정지와 달리 서버에 알리지 않는다. 지켜보며 손볼 때 쓰는 기능이라 이 PC 안에서만 끝난다.
+   * 서버는 여전히 "실행 중"으로 알고 있고, 재개하면 멈춘 자리에서 그대로 이어서 간다.
+   */
+  pauseCrawler() {
+    if (!this.isRunning || this.isStopping || this.isPaused) return;
+    this.isPaused = true;
+    pauseGate.pause();
+    this.emit('runner-status', 'paused');
+    this.sendLog('일시정지했습니다. 브라우저는 그대로 두고 다음 동작부터 멈춥니다.', 'warn');
+  }
+
+  resumeCrawler() {
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    pauseGate.resume();
+    // 멈춰 있던 동안은 로그가 끊기므로, 그대로 두면 감시가 "멈췄다"고 보고 브라우저를 닫는다.
+    this.noteActivity?.();
+    this.emit('runner-status', 'running');
+    this.sendLog('멈췄던 자리에서 다시 시작합니다.', 'info');
+  }
+
+  isPausedNow(): boolean {
+    return this.isPaused;
   }
 
   async start() {
@@ -339,6 +371,8 @@ export class WorkerClient extends EventEmitter {
 
     this.isRunning = true;
     this.isStopping = false;
+    this.isPaused = false;
+    pauseGate.reset();
     this.progressCount = 0;
     this.emit('runner-status', 'running');
 
@@ -355,11 +389,13 @@ export class WorkerClient extends EventEmitter {
     const noteActivity = () => {
       lastActivityAt = Date.now();
     };
+    this.noteActivity = noteActivity;
     const armWatchdog = () => {
       if (watchdogTimer) return;
       lastActivityAt = Date.now();
       watchdogTimer = setInterval(async () => {
-        if (this.isStopping || watchdogClosing) return;
+        // 일시정지는 사람이 일부러 세워둔 것이다. 멈춰 있다고 브라우저를 닫아버리면 안 된다.
+        if (this.isStopping || watchdogClosing || this.isPaused) return;
         const idleMs = Date.now() - lastActivityAt;
         if (idleMs >= HANG_THRESHOLD_MS) {
           watchdogClosing = true;
@@ -484,7 +520,10 @@ export class WorkerClient extends EventEmitter {
       }
     } finally {
       disarmWatchdog();
+      this.noteActivity = null;
       this.isRunning = false;
+      this.isPaused = false;
+      pauseGate.reset();
       this.currentTask = null;
       this.currentKeyword = null;
       this.currentProductId = null;
@@ -497,6 +536,9 @@ export class WorkerClient extends EventEmitter {
 
   private async stopCrawler() {
     this.isStopping = true;
+    // 멈춰 세워둔 채로 정지를 누르면 문지기에 걸린 자리에서 영영 깨어나지 못한다. 먼저 풀어준다.
+    this.isPaused = false;
+    pauseGate.reset();
     this.emit('runner-status', 'stopping');
     try {
       const { crawlerController } = await import('./crawler/crawlerController');

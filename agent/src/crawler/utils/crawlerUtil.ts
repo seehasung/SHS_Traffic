@@ -15,6 +15,7 @@ import {
   shouldResetBrowserProfile,
 } from '../config/browserPolicy';
 import { isClickedTargetBindingError, openLinkInBoundPage } from './clickedTargetBinding';
+import { pauseGate } from './pauseGate';
 
 export type LogFn = (message: string) => void;
 
@@ -547,18 +548,23 @@ class CrawlerUtil {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  // 사람이 쉬는 흉내를 내는 대기는 동작과 동작의 사이다. 일시정지를 붙잡아 두기에 가장 안전한
+  // 자리라서, 쉬고 난 뒤 다음 동작으로 넘어가기 직전에 문지기에게 한 번 물어본다.
   async wait(page: Page, seconds = 1) {
     this.isWaiting = true;
     await this.delay(seconds * 1000);
+    await pauseGate.wait();
     this.isWaiting = false;
   }
 
   async waitRandom(page: Page, min = 0, max = 1) {
+    await pauseGate.wait();
     if (process.env.NODE_ENV === 'development') return;
     const randomSeconds = Math.round(Math.random() * (max - min) + min);
     this.log(`랜덤시간 ${randomSeconds}초 만큼 기다리겠습니다.`);
     this.isWaiting = true;
     await this.delay(randomSeconds * 1000);
+    await pauseGate.wait();
     this.isWaiting = false;
   }
 
