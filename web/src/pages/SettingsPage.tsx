@@ -23,7 +23,12 @@ import {
   useToast,
 } from '@chakra-ui/react';
 import type { Settings, KnowledgeMode, SettingsMode } from '@shared/types';
-import { DEFAULT_SETTINGS, DEFAULT_MAX_PAGES, DEFAULT_PLUS_MAX_SCROLL } from '@shared/types';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_MAX_PAGES,
+  DEFAULT_PLUS_MAX_SCROLL,
+  DEFAULT_COMMON_LOGIC_INTERVAL,
+} from '@shared/types';
 import { api } from '@/api';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -387,6 +392,14 @@ function SettingsForm({ mode, isAdmin }: { mode: SettingsMode; isAdmin: boolean 
                     <NumberInputField />
                   </NumberInput>
                   <Text fontSize="sm" color="gray.500">회</Text>
+                </HStack>
+              </Field>
+              <Field label="공통로직 실행 주기">
+                <HStack>
+                  <NumberInput size="sm" w="100px" value={s.commonLogicInterval ?? DEFAULT_COMMON_LOGIC_INTERVAL} min={0} max={20} onChange={(_, v) => set('commonLogicInterval', Number.isNaN(v) ? DEFAULT_COMMON_LOGIC_INTERVAL : v)}>
+                    <NumberInputField />
+                  </NumberInput>
+                  <Text fontSize="sm" color="gray.500">사이클마다 1회 (0이면 실행 안 함)</Text>
                 </HStack>
               </Field>
             </Section>

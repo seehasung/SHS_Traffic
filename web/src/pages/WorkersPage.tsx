@@ -230,6 +230,7 @@ export default function WorkersPage() {
           <Thead bg="gray.50">
             <Tr>
               <Th>이름</Th>
+              <Th>버전</Th>
               <Th>모드</Th>
               <Th>로그인 ID</Th>
               <Th>상태</Th>
@@ -254,6 +255,9 @@ export default function WorkersPage() {
               return (
                 <Tr key={w.id}>
                   <Td fontWeight="medium">{w.name}</Td>
+                  <Td fontSize="sm" color={st?.appVersion ? 'gray.600' : 'gray.400'}>
+                    {st?.appVersion ? `v${st.appVersion}` : '-'}
+                  </Td>
                   <Td>
                     <Badge colorScheme={w.mode === 'blog' ? 'purple' : w.mode === 'crank' ? 'orange' : 'green'} fontSize="2xs">
                       {w.mode === 'blog' ? '사이트' : w.mode === 'crank' ? 'C랭크' : '상품'}
@@ -332,7 +336,7 @@ export default function WorkersPage() {
             })}
             {workers.length === 0 && (
               <Tr>
-                <Td colSpan={14} textAlign="center" color="gray.500" py={6}>
+                <Td colSpan={15} textAlign="center" color="gray.500" py={6}>
                   등록된 워커가 없습니다. 워커를 추가해주세요.
                 </Td>
               </Tr>

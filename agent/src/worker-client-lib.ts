@@ -36,6 +36,23 @@ interface PendingFailedKeyword {
 const MAX_PENDING_LOGS = 5000;
 const MAX_PENDING_FAILED = 2000;
 
+/**
+ * 이 PC에 깔린 프로그램 버전. 대시보드 워커 목록에서 어느 PC가 옛 버전인지 보려고 보낸다.
+ *
+ * 일렉트론 안에서 돌 때는 app.getVersion() 이 가장 정확하다. 서버만 따로 띄우는 경우처럼
+ * 일렉트론이 없을 때를 대비해 package.json 도 한 번 더 본다.
+ */
+const resolveAppVersion = (): string => {
+  try {
+    const { app } = require('electron');
+    if (app?.getVersion) return app.getVersion();
+  } catch {}
+  try {
+    return require('../package.json').version ?? '';
+  } catch {}
+  return '';
+};
+
 export class WorkerClient extends EventEmitter {
   private ws: WebSocket | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -790,6 +807,7 @@ export class WorkerClient extends EventEmitter {
       currentProductId: this.currentProductId,
       progressCount: this.progressCount,
       runnerStatus: this.isRunning ? (this.isStopping ? 'stopping' : 'running') : 'idle',
+      appVersion: resolveAppVersion(),
     };
     this.ws.send(JSON.stringify(msg));
   }

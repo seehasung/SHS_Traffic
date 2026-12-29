@@ -11,6 +11,7 @@ import { adbService } from './services/adbService';
 import { NAVER_URL } from './constants/urls';
 import { getBrowserProfileDirectory } from './config/browserPolicy';
 import { getCrawlerFailureCode, getProductDestinationFailureCode, isProductDestinationFailure } from './services/productDestination';
+import { DEFAULT_COMMON_LOGIC_INTERVAL } from '@shared/types';
 import type { Knowledge, NaverAccount, Settings, CRankKnowledge } from '@shared/types';
 
 const CRAWLER_FAILURE_MESSAGES: Record<string, string> = {
@@ -289,6 +290,19 @@ class CrawlerController {
           logFn(`[C랭크 ${ci + 1}번째 오류] ${e.message}`);
         }
       }
+    }
+
+    // 공통로직은 클릭을 만들지 않고 흔적만 남기는 워밍업이라 한 번에 10분 안팎이 든다. 매 사이클
+    // 돌리면 키워드가 적을 때 시간의 절반 넘게 여기로 가므로, 설정한 사이클 간격으로 띄워서 돈다.
+    const commonInterval = setting.commonLogicInterval ?? DEFAULT_COMMON_LOGIC_INTERVAL;
+    if (commonInterval <= 0) {
+      logFn('\n[공통로직] 설정에서 꺼져 있어 건너뜁니다.\n');
+      return;
+    }
+    if (progressCount % commonInterval !== 0) {
+      const 남은사이클 = commonInterval - (progressCount % commonInterval);
+      logFn(`\n[공통로직] ${commonInterval}사이클에 한 번만 돕니다. ${남은사이클}사이클 뒤에 실행합니다.\n`);
+      return;
     }
 
     logFn('\n[공통로직 실행]\n');
@@ -806,6 +820,14 @@ class CrawlerController {
     await this.close();
   }
 
+  /**
+   * 공통로직. 흔적만 남기는 워밍업이라 상품 단계가 없다.
+   *
+   * 예전에는 38번까지 25가지 동작을 했고 한 번에 12~20분이 들었다. 배정 키워드가 적은 작업에서는
+   * 사이클 시간의 절반 넘게 여기로 갔다. 그래서 같은 동작이 겹치는 것들(메뉴 클릭+스크롤이 아홉 번,
+   * 한 단어 검색이 여섯 번, 그냥 대기가 세 번)을 걷어내 열두 가지로 줄였다. 검색·메뉴·뉴스를
+   * 섞는 구성 자체는 그대로다. 번호는 남은 것만 원래 번호로 적어, 무엇이 빠졌는지 알아볼 수 있게 했다.
+   */
   private async _imitateByCommon(shouldStop: () => boolean) {
     if (!this.page || !this.setting || !this.browser) return;
     const isMobile = this.setting.pageType === 'mobile';
@@ -838,22 +860,6 @@ class CrawlerController {
     await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 3, maxWaitTimeAfterScroll: 8 });
     if (shouldStop()) throw new Error('CANCELLED');
 
-    // 공통로직11
-    await crawlerUtil.waitRandom(this.page, 1, 3);
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직12
-    await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 1, maxWorkCount: 1, minWaitTime: 1, maxWaitTime: 2 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직13
-    await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직15
-    await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 1, maxWorkCount: 1, minWaitTime: 2, maxWaitTime: 3 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
     // 공통로직16
     await imitateService.randomClickMenu({ page: this.page, setting: this.setting, minWaitTime: 1, maxWaitTime: 2 });
     if (shouldStop()) throw new Error('CANCELLED');
@@ -866,48 +872,12 @@ class CrawlerController {
     await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
     if (shouldStop()) throw new Error('CANCELLED');
 
-    // 공통로직21
-    await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
     // 공통로직23
     await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 3, maxWorkCount: 3, minWaitTime: 1, maxWaitTime: 3 });
     if (shouldStop()) throw new Error('CANCELLED');
 
-    // 공통로직25
-    await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직26
-    await crawlerUtil.waitRandom(this.page, 1, 3);
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직27
-    await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 1, maxWorkCount: 1, minWaitTime: 1, maxWaitTime: 3 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직29
-    await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 1, maxWorkCount: 1, minWaitTime: 1, maxWaitTime: 3 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
     // 공통로직30
     await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직32
-    await imitateService.randomSearch({ browser: this.browser, page: this.page, isMobile: !!isMobile, minWorkCount: 1, maxWorkCount: 1, minWaitTime: 2, maxWaitTime: 3 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직33
-    await imitateService.randomClickMenuWithScroll({ page: this.page, setting: this.setting, minWaitTimeBeforeScroll: 2, maxWaitTimeBeforeScroll: 3, minWaitTimeAfterScroll: 2, maxWaitTimeAfterScroll: 4 });
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직34
-    await crawlerUtil.waitRandom(this.page, 1, 3);
-    if (shouldStop()) throw new Error('CANCELLED');
-
-    // 공통로직35
-    await imitateService.randomClickNews({ browser: this.browser, page: this.page, userMe: this.setting, setting: this.setting, minWaitTimeAfter: 8, maxWaitTimeAfter: 15 });
     if (shouldStop()) throw new Error('CANCELLED');
 
     // 공통로직37

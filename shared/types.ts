@@ -93,6 +93,13 @@ export interface Settings {
   maxPages?: number;
   /** +스토어: 최대 스크롤 횟수. 비우면 DEFAULT_PLUS_MAX_SCROLL. */
   plusMaxScroll?: number;
+  /**
+   * 공통로직을 몇 사이클에 한 번 돌릴지. 0이면 아예 돌리지 않는다. 비우면 DEFAULT_COMMON_LOGIC_INTERVAL.
+   *
+   * 공통로직은 클릭을 만들지 않고 흔적만 남기는 워밍업이라 한 번에 10분 안팎이 든다. 배정 키워드가
+   * 적으면 사이클 시간의 절반 넘게 여기에 쓰이므로, 몇 사이클에 한 번으로 띄워서 돌린다.
+   */
+  commonLogicInterval?: number;
   /** C랭크: 최대 검색 순위 (기본 100) */
   maxCafeRank?: number;
   /** C랭크: 카페 내 게시판 진입 수 (기본 3) */
@@ -107,6 +114,7 @@ export interface Settings {
  */
 export const DEFAULT_MAX_PAGES = 100;
 export const DEFAULT_PLUS_MAX_SCROLL = 100;
+export const DEFAULT_COMMON_LOGIC_INTERVAL = 5;
 
 export const DEFAULT_SETTINGS: Settings = {
   pageType: 'pc',
@@ -160,6 +168,8 @@ export interface WorkerStatus {
   progressCount: number;
   runnerStatus: RunnerStatus;
   lastHeartbeat: number | null;
+  /** 그 워커 PC에 깔린 프로그램 버전. 접속한 적이 없거나 옛 버전이면 비어 있다. */
+  appVersion: string | null;
 }
 
 export const INITIAL_WORKER_STATUS: Omit<WorkerStatus, 'workerId' | 'workerName'> = {
@@ -173,6 +183,7 @@ export const INITIAL_WORKER_STATUS: Omit<WorkerStatus, 'workerId' | 'workerName'
   progressCount: 0,
   runnerStatus: 'idle',
   lastHeartbeat: null,
+  appVersion: null,
 };
 
 /** 작업 실행 상태. */
@@ -243,7 +254,7 @@ export type ClientMessage = { type: 'subscribe' };
 /** 워커 → 서버 WebSocket 메시지. */
 export type WorkerMessage =
   | { type: 'worker:auth'; loginId: string; loginPassword: string }
-  | { type: 'worker:heartbeat'; ipAddress: string; cpuUsage: number; ramUsage: number; currentTask: string | null; currentKeyword: string | null; currentProductId: string | null; progressCount: number; runnerStatus: RunnerStatus }
+  | { type: 'worker:heartbeat'; ipAddress: string; cpuUsage: number; ramUsage: number; currentTask: string | null; currentKeyword: string | null; currentProductId: string | null; progressCount: number; runnerStatus: RunnerStatus; appVersion?: string }
   | { type: 'worker:log'; message: string; level: LogLevel }
   | { type: 'worker:request-start' }
   | { type: 'worker:request-stop' }

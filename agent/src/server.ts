@@ -898,13 +898,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           }
           workerSockets.set(worker.id, socket);
 
-          // 초기 상태 설정
+          // 초기 상태 설정. 버전은 끊기기 전에 알던 값을 그대로 들고 간다(곧 올 하트비트가 덮어쓴다).
           workerStatuses.set(worker.id, {
             ...INITIAL_WORKER_STATUS,
             workerId: worker.id,
             workerName: worker.name,
             connectionStatus: 'online',
             lastHeartbeat: Date.now(),
+            appVersion: workerStatuses.get(worker.id)?.appVersion ?? null,
           });
 
           const workerMode = worker.mode ?? 'shopping';
@@ -954,6 +955,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
             progressCount: msg.progressCount,
             runnerStatus: msg.runnerStatus,
             lastHeartbeat: Date.now(),
+            // 옛 버전 워커는 버전을 보내지 않는다. 그때 null 로 덮어쓰면 화면에서 값이 깜빡이므로
+            // 받은 게 없으면 앞서 알고 있던 값을 그대로 둔다.
+            appVersion: msg.appVersion ?? prev?.appVersion ?? null,
           };
           workerStatuses.set(authenticatedWorkerId, status);
           broadcastDashboard({ type: 'worker:status', status });
