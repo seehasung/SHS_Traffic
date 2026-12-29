@@ -753,11 +753,54 @@ class KnowledgeService {
    * 것이라 눌러도 번호만 바뀌고 목록이 오지 않는다. 이미지형에서는 같은 흐름이 그대로 통한다.
    * 왜 다른지는 네이버만 알지만, 손으로 확인한 결과라 이 길로 간다.
    */
-  /** 지금 화면에 이미지형 목록이 떠 있는지. 버튼의 class 를 읽어 짐작하는 것보다 확실하다. */
+  /** 이미지형 버튼 선택자. 쇼핑 결과 화면 위쪽 "보기 방식" 줄에 있다. */
+  private static readonly IMAGE_VIEW_BUTTON =
+    'a[class*=subFilter_btn_image],button[class*=subFilter_btn_image]';
+
+  /**
+   * 지금 이미지형으로 보고 있는지.
+   *
+   * 두 가지를 본다. 목록이 이미지형 모양으로 그려졌는지, 그리고 이미지형 버튼에 active 가 붙었는지.
+   * 네이버가 목록 쪽 클래스 이름을 바꾸면 앞의 것만으로는 "안 바뀌었다"고 잘못 읽는데, 버튼의
+   * active 는 화면에 보이는 선택 표시 그 자체라 함께 보면 덜 틀린다.
+   */
   private async _isImageViewShown(page: Page): Promise<boolean> {
-    return (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) !== null;
+    if (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) return true;
+    return await page
+      .evaluate((selector) => {
+        const el = document.querySelector(selector) as HTMLElement | null;
+        return !!el && el.className.split(/\s+/).includes('active');
+      }, KnowledgeService.IMAGE_VIEW_BUTTON)
+      .catch(() => false);
   }
 
+  /** 보기 방식 줄의 상태를 그대로 적는다. 왜 안 바뀌는지 눈으로 보려고 쓴다. */
+  private async _describeViewTypeButtons(page: Page): Promise<string> {
+    return await page
+      .evaluate(() => {
+        const row = document.querySelector('*[class*=subFilter_type_choice]');
+        if (!row) return '보기 방식 줄이 화면에 없음';
+        return Array.from(row.querySelectorAll('a,button'))
+          .map((el) => {
+            const name = (el.textContent || '').trim().slice(0, 12) || '(이름없음)';
+            const on = String(el.className).split(/\s+/).includes('active') ? '선택됨' : '-';
+            return `${name}:${on}`;
+          })
+          .join(' / ');
+      })
+      .catch(() => '확인 실패');
+  }
+
+  /**
+   * 상품 보기를 "이미지형" 으로 바꾼다.
+   *
+   * 리스트형으로 남으면 2페이지 상품을 받아오는 요청이 418 로 막히는 일이 잦다. 이미지형이라고
+   * 안 막히는 것은 아니지만(이미지형에서 막힌 기록도 있다) 리스트형보다는 낫다.
+   *
+   * 한 번 누르고 마는 대신 수단을 바꿔가며 세 번까지 해본다. 버튼은 떠 있는 배너에 가로막히기도
+   * 하고, 요소를 직접 누르면 진짜 입력이 아니라고 무시당하기도 한다. 페이지 넘기기에서 쓰는 것과
+   * 같은 방식이다.
+   */
   private async _switchToImageView(page: Page, timeoutMs = 10000): Promise<void> {
     try {
       if (await this._isImageViewShown(page)) {
@@ -767,29 +810,53 @@ class KnowledgeService {
 
       // 검색을 막 보낸 뒤에는 보기 방식 줄이 아직 안 그려져 있다. 한 번만 찾아보고 포기하면
       // 리스트형 그대로 남아 2페이지에서 막히므로, 나타날 때까지 잠깐 기다린다.
+      const selector = KnowledgeService.IMAGE_VIEW_BUTTON;
       const deadline = Date.now() + timeoutMs;
-      let button: ElementHandle<Element> | null = null;
       while (Date.now() < deadline) {
-        button = await page.$('a[class*=subFilter_btn_image],button[class*=subFilter_btn_image]').catch(() => null);
-        if (button) break;
+        if (await page.$(selector).catch(() => null)) break;
         await crawlerUtil.delay(500);
       }
-      if (!button) {
+      if (!(await page.$(selector).catch(() => null))) {
         crawlerUtil.log('보기 방식 버튼을 찾지 못했습니다. 리스트형에서는 2페이지가 오지 않을 수 있습니다.');
         return;
       }
 
-      await button.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
-      await crawlerUtil.delay(500);
-      await button.click();
-      await crawlerUtil.waitRandom(page, 2, 4).catch(() => {});
-      await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+      const ways: [string, (handle: ElementHandle<Element>) => Promise<unknown>][] = [
+        ['마우스', (handle) => handle.click()],
+        ['키보드 엔터', async (handle) => {
+          await handle.focus();
+          await crawlerUtil.delay(200);
+          await page.keyboard.press('Enter');
+        }],
+        ['요소 직접', (handle) => handle.evaluate((el: any) => el.click())],
+      ];
 
-      if (await this._isImageViewShown(page)) {
-        crawlerUtil.log('상품 보기를 이미지형으로 바꿨습니다.');
-      } else {
-        crawlerUtil.log('이미지형 버튼을 눌렀지만 목록이 바뀌지 않았습니다. 그대로 진행하겠습니다.');
+      for (const [way, run] of ways) {
+        const button = await this._pickVisibleHandle(page, selector);
+        if (!button) {
+          crawlerUtil.log(`이미지형 버튼(${way}): 누를 버튼이 화면에 없습니다.`);
+          continue;
+        }
+        await button.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+        await crawlerUtil.delay(500);
+        try {
+          await run(button);
+        } catch (e: any) {
+          crawlerUtil.log(`이미지형 버튼(${way}): 누르지 못했습니다 - ${e?.message ?? e}`);
+          continue;
+        }
+        await crawlerUtil.waitRandom(page, 2, 4).catch(() => {});
+        await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+
+        if (await this._isImageViewShown(page)) {
+          crawlerUtil.log(`상품 보기를 이미지형으로 바꿨습니다. (${way})`);
+          return;
+        }
+        crawlerUtil.log(`이미지형 버튼(${way})을 눌렀지만 목록이 바뀌지 않았습니다.`);
       }
+
+      crawlerUtil.log(`[진단] 보기 방식 줄: ${await this._describeViewTypeButtons(page)}`);
+      crawlerUtil.log('이미지형으로 바꾸지 못했습니다. 리스트형 그대로 진행하겠습니다.');
     } catch (e: any) {
       crawlerUtil.log(`보기 방식을 바꾸지 못했습니다. 그대로 진행하겠습니다: ${e?.message ?? e}`);
     }
