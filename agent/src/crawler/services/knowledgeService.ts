@@ -862,6 +862,40 @@ class KnowledgeService {
     };
   }
 
+  /**
+   * 보기 방식을 리스트형으로 바꿨다가 이미지형으로 되돌린다. 두 번 다 눌렀을 때만 true.
+   *
+   * 번호만 넘어가고 상품이 오지 않을 때 쓴다. 보기 방식을 건드리면 네이버가 목록을 처음부터 다시
+   * 받아오는데, 주소를 직접 치거나 새로고침하지 않고 목록을 새로 받게 만드는 거의 유일한 길이다.
+   * (새로고침은 쇼핑 검색 주소를 다시 요청하는 꼴이라 빈 목록이 돌아온다. 되살리지 말 것.)
+   */
+  private async _refreshByViewTypeToggle(page: Page): Promise<boolean> {
+    const buttons = [
+      ['리스트형', 'a[class*=subFilter_btn_list],button[class*=subFilter_btn_list]'],
+      ['이미지형', 'a[class*=subFilter_btn_image],button[class*=subFilter_btn_image]'],
+    ] as const;
+
+    for (const [label, selector] of buttons) {
+      const handle = await this._pickVisibleHandle(page, selector);
+      if (!handle) {
+        crawlerUtil.log(`보기 방식 ${label} 버튼을 찾지 못했습니다. 보기 방식 되돌리기를 건너뜁니다.`);
+        return false;
+      }
+      await handle.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await crawlerUtil.delay(400);
+      try {
+        await handle.click();
+      } catch (e: any) {
+        crawlerUtil.log(`보기 방식 ${label} 버튼을 누르지 못했습니다: ${e?.message ?? e}`);
+        return false;
+      }
+      crawlerUtil.log(`보기 방식을 ${label}으로 바꿨습니다.`);
+      await crawlerUtil.waitRandom(page, 2, 3).catch(() => {});
+      await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+    }
+    return true;
+  }
+
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
     const blockedRequests = this._watchBlockedRequests(page);
     try {
@@ -917,9 +951,9 @@ class KnowledgeService {
        * 목표보다 한 칸 더 갔다가 돌아오기.
        * 같은 번호를 아무리 눌러도 반응이 없을 때, 다른 번호를 한 번 거치면 목록이 새로 그려진다.
        */
-      const detourOnePageFurther = async () => {
+      const detourOnePageFurther = async (from: PageTurnState) => {
         const overshoot = nextPageNumber + 1;
-        if (!(await pressAndCheck(`${overshoot}페이지로 한 칸 더 가기`, numberSelector(overshoot), before))) return false;
+        if (!(await pressAndCheck(`${overshoot}페이지로 한 칸 더 가기`, numberSelector(overshoot), from))) return false;
         const middle = await this._readPageTurnState(page);
         await crawlerUtil.waitRandom(page, 1, 2);
         if (await pressAndCheck(`${nextPageNumber}페이지로 되돌아오기`, numberSelector(nextPageNumber), middle)) return true;
@@ -930,45 +964,68 @@ class KnowledgeService {
 
       crawlerUtil.log(`[진단] 넘기기 전 → ${await this._describePageState(page)}`);
 
-      let turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(마우스)`, nextPageSelector, before, async (handle) => {
-        const box = await handle.boundingBox();
-        if (box) {
-          const x = box.x + box.width / 2;
-          const y = box.y + box.height / 2;
-          crawlerUtil.log(`[진단] 누를 자리(${Math.round(x)},${Math.round(y)})에 깔린 요소: ${await this._describeElementAt(page, x, y)}`);
-        }
-        await handle.click();
-      });
-
-      // 번호는 목표 페이지로 넘어갔는데 상품만 그대로인 경우가 있다. 네이버가 그 페이지의 상품을
-      // 내려주지 않은 것이라, 여기서 또 누르면 번호만 앞뒤로 왔다 갔다 한다. 기다리기만 한다.
-      if (!turned && (await this._readActivePageNumber(page)) === nextPageNumber) {
-        crawlerUtil.log(`${nextPageNumber}페이지로 번호는 넘어갔습니다. 상품 목록이 오기를 더 기다리겠습니다.`);
-        turned = await this._waitForPageTurn(page, before, 15000);
-        if (!turned) {
-          throw new Error(
-            `${nextPageNumber}페이지로 번호는 넘어갔는데 상품 목록이 새로 오지 않습니다. 아이피가 제한됐을 수 있습니다.`,
-          );
-        }
-      }
-
-      // 키보드로 누르는 건 사람이 탭으로 옮겨 엔터를 치는 것과 같다. 배너에 가려도 통한다.
-      if (!turned)
-        turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(키보드 엔터)`, nextPageSelector, before, async (handle) => {
-          await handle.focus();
-          await crawlerUtil.delay(200);
-          await page.keyboard.press('Enter');
+      /** 누르는 수단을 차례로 바꿔가며 한 바퀴 시도한다. */
+      const attemptTurn = async (from: PageTurnState): Promise<boolean> => {
+        let ok = await pressAndCheck(`${nextPageNumber}페이지 버튼(마우스)`, nextPageSelector, from, async (handle) => {
+          const box = await handle.boundingBox();
+          if (box) {
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            crawlerUtil.log(`[진단] 누를 자리(${Math.round(x)},${Math.round(y)})에 깔린 요소: ${await this._describeElementAt(page, x, y)}`);
+          }
+          await handle.click();
         });
 
-      if (!turned)
-        turned = await pressAndCheck(`${nextPageNumber}페이지 버튼(요소 직접)`, nextPageSelector, before, (handle) =>
-          handle.evaluate((el: any) => el.click()),
-        );
+        // 번호는 목표 페이지로 넘어갔는데 상품만 그대로인 경우가 있다. 네이버가 그 페이지의 상품을
+        // 내려주지 않은 것이라, 여기서 또 누르면 번호만 앞뒤로 왔다 갔다 한다. 기다리기만 한다.
+        if (!ok && (await this._readActivePageNumber(page)) === nextPageNumber) {
+          crawlerUtil.log(`${nextPageNumber}페이지로 번호는 넘어갔습니다. 상품 목록이 오기를 더 기다리겠습니다.`);
+          ok = await this._waitForPageTurn(page, from, 15000);
+          // 번호가 이미 목표 페이지면 다른 수단으로 또 눌러 봐야 소용없다. 바깥에서 보기 방식을
+          // 되돌려 목록을 새로 받게 한다.
+          return ok;
+        }
 
-      // 번호 대신 "다음" 버튼. 딱 한 페이지만 넘어가므로 목표 페이지와 같다.
-      if (!turned) turned = await pressAndCheck('"다음" 버튼', nextButtonSelector, before);
+        // 키보드로 누르는 건 사람이 탭으로 옮겨 엔터를 치는 것과 같다. 배너에 가려도 통한다.
+        if (!ok)
+          ok = await pressAndCheck(`${nextPageNumber}페이지 버튼(키보드 엔터)`, nextPageSelector, from, async (handle) => {
+            await handle.focus();
+            await crawlerUtil.delay(200);
+            await page.keyboard.press('Enter');
+          });
 
-      if (!turned && isPc) turned = await detourOnePageFurther();
+        if (!ok)
+          ok = await pressAndCheck(`${nextPageNumber}페이지 버튼(요소 직접)`, nextPageSelector, from, (handle) =>
+            handle.evaluate((el: any) => el.click()),
+          );
+
+        // 번호 대신 "다음" 버튼. 딱 한 페이지만 넘어가므로 목표 페이지와 같다.
+        if (!ok) ok = await pressAndCheck('"다음" 버튼', nextButtonSelector, from);
+
+        if (!ok && isPc) ok = await detourOnePageFurther(from);
+        return ok;
+      };
+
+      let turned = await attemptTurn(before);
+
+      // 두 번째. 한 번 빗나갔다고 바로 포기하기에는 그냥 다시 눌러 되는 때가 적지 않다.
+      if (!turned) {
+        crawlerUtil.log(`${nextPageNumber}페이지로 넘어가지 못했습니다. 한 번 더 눌러보겠습니다.`);
+        await crawlerUtil.waitRandom(page, 1, 2);
+        turned = await attemptTurn(await this._readPageTurnState(page));
+      }
+
+      // 세 번째. 보기 방식을 리스트형으로 바꿨다가 이미지형으로 되돌려 목록을 새로 받게 한 뒤 다시 누른다.
+      if (!turned && isPc && (await this._refreshByViewTypeToggle(page))) {
+        const afterToggle = await this._readPageTurnState(page);
+        // 보기 방식을 되돌리는 사이에 목표 페이지 상품이 그대로 실려 오기도 한다. 그러면 더 누를 것이 없다.
+        if (afterToggle.activePage === nextPageNumber && this._hasTurned(before, afterToggle)) {
+          crawlerUtil.log(`보기 방식을 되돌리는 사이에 ${nextPageNumber}페이지 상품이 새로 왔습니다.`);
+          turned = true;
+        } else {
+          turned = await attemptTurn(afterToggle);
+        }
+      }
 
       // 여기서 새로고침을 하던 때가 있었는데, 새로고침하면 상품 목록이 아예 빈 채로 돌아왔다.
       // 쇼핑 검색 주소를 다시 직접 요청하는 꼴이라 그렇다. 되살리지 말 것.
