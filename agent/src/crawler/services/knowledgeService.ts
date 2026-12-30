@@ -640,22 +640,24 @@ class KnowledgeService {
         for (const card of cards) {
           const links = Array.from(card.querySelectorAll('a[href]'));
           // 광고는 끼었다 빠졌다 해서, 같은 페이지인데도 목록이 달라 보이게 만든다. 반드시 뺀다.
-          // 칸에 붙는 표시는 보기 방식마다 다르지만, 광고 링크가 adcr 로 나가는 것은 어디서나 같다.
+          // 광고는 ader.naver.com 으로 나가고 칸 클래스가 adProduct 다. cr.shopping.naver.com/adcr 은
+          // 일반 상품도 쓰는 클릭 집계 주소라, 그걸로 가르면 상품이 통째로 사라진다.
           const isAd =
-            /adProduct|ad_product|adItem/i.test(String(card.className || '')) ||
-            links.some((a) => /adcr/i.test(a.getAttribute('href') || ''));
+            /adProduct/i.test(String(card.className || '')) ||
+            !!card.querySelector('[data-shp-contents-grp="ad"]') ||
+            links.some((a) => /ader\.naver\.com/i.test(a.getAttribute('href') || ''));
           if (isAd) {
             ads++;
             continue;
           }
 
           // 상품번호가 가장 좋다. 보기 방식을 바꿔도 같은 페이지면 같은 번호가 나오기 때문이다.
-          // 번호가 실린 링크가 없는 화면도 있어서, 그때만 칸의 글자를 쓴다.
+          // 번호는 클릭 집계 주소 끝의 nvMid 에 실려 온다.
           let id = '';
           for (const a of links) {
             const href = a.getAttribute('href') || '';
             const found =
-              href.match(/\/catalog\/(\d+)/) || href.match(/\/products\/(\d+)/) || href.match(/[?&]nvMid=(\d+)/);
+              href.match(/[?&]nvMid=(\d+)/) || href.match(/\/catalog\/(\d+)/) || href.match(/\/products\/(\d+)/);
             if (found) {
               id = found[1];
               byLink++;
@@ -663,11 +665,11 @@ class KnowledgeService {
             }
           }
           if (!id) {
-            id =
-              card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') ||
-              card.id ||
-              ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+            const marked = card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') || '';
+            if (/^\d+$/.test(marked)) id = marked;
           }
+          // 번호가 전혀 없는 화면도 있어서, 그때만 칸의 글자를 쓴다.
+          if (!id) id = card.id || ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 30);
           if (!id || String(id).startsWith('nad-')) continue;
           ids.push(String(id));
         }
