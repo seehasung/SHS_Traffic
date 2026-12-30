@@ -617,32 +617,35 @@ class KnowledgeService {
   private async _readListSnapshot(page: Page): Promise<ListSnapshot> {
     return await page
       .evaluate(() => {
-        // 목록에서 쓰는 칸 선택자와 같은 것을 같은 순서로 본다.
-        const cardSelectors = [
-          'ul[class*=imgList_search_list] > li',
-          '*[class*=basicList_list_basis] > div > div',
-          'div[class*=product_list_item]',
-          'div[id^=_sr_lst_]',
-          '*[class*=product_list] > li',
-          '*[class*=productList] > li',
-        ];
-        let cards: Element[] = [];
-        for (const selector of cardSelectors) {
-          cards = Array.from(document.querySelectorAll(selector));
-          if (cards.length > 0) break;
+        // 목록 영역을 먼저 잡는다. 못 잡으면 화면 전체에서 찾되, 머리말·추천 영역의 링크가 섞인다.
+        let scope: Element | Document | null = null;
+        for (const selector of [
+          'ul[class*=imgList_search_list]',
+          '*[class*=basicList_list_basis]',
+          '*[class*=product_list]',
+          '*[class*=productList]',
+        ]) {
+          scope = document.querySelector(selector);
+          if (scope) break;
         }
+        scope = scope || document;
 
+        // 보기 방식을 바꾸면 상품 칸의 생김새와 클래스가 통째로 달라진다. 칸을 세는 대신 상품
+        // 주소에서 번호만 뽑으면, 리스트형이든 이미지형이든 같은 페이지는 같은 번호 목록이 나온다.
+        // 광고는 끼었다 빠졌다 하므로 반드시 빼고 본다. 그러지 않으면 같은 페이지인데도 달라 보인다.
         const ids: string[] = [];
-        for (const card of cards) {
-          if (/adProduct/i.test(String(card.className || ''))) continue;
-          // 상품번호가 가장 좋지만, 화면에 따라 번호가 실린 링크가 없다. 그럴 때는 칸의 글자를 쓴다.
-          // 여기서 빈 값을 돌려주면 페이지가 바뀐 걸 못 알아채므로 어떻게든 값을 만든다.
-          const id =
-            card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') ||
-            card.id ||
-            ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 30);
-          if (!id || String(id).startsWith('nad-')) continue;
-          ids.push(String(id));
+        const seen = new Set<string>();
+        for (const link of Array.from(scope.querySelectorAll('a[href]'))) {
+          const href = link.getAttribute('href') || '';
+          if (/adcr/i.test(href)) continue;
+          if (link.closest('[class*=adProduct],[class*=ad_product],[class*=adItem]')) continue;
+          const found =
+            href.match(/\/catalog\/(\d+)/) || href.match(/\/products\/(\d+)/) || href.match(/[?&]nvMid=(\d+)/);
+          if (!found) continue;
+          const id = found[1];
+          if (seen.has(id)) continue;
+          seen.add(id);
+          ids.push(id);
         }
         return { count: ids.length, firstIds: ids.slice(0, 3).join('|'), lastIds: ids.slice(-3).join('|') };
       })
@@ -764,8 +767,13 @@ class KnowledgeService {
    * 네이버가 목록 쪽 클래스 이름을 바꾸면 앞의 것만으로는 "안 바뀌었다"고 잘못 읽는데, 버튼의
    * active 는 화면에 보이는 선택 표시 그 자체라 함께 보면 덜 틀린다.
    */
+  /** 이미지형 목록이 실제로 그려졌는지. 버튼 표시가 아니라 화면에 뭐가 있는지만 본다. */
+  private async _isImageListRendered(page: Page): Promise<boolean> {
+    return (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) !== null;
+  }
+
   private async _isImageViewShown(page: Page): Promise<boolean> {
-    if (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) return true;
+    if (await this._isImageListRendered(page)) return true;
     return await page
       .evaluate((selector) => {
         const el = document.querySelector(selector) as HTMLElement | null;
@@ -961,15 +969,15 @@ class KnowledgeService {
       await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
     }
 
-    // 이미지형 목록이 다시 그려질 때까지 기다린다. 리스트형 목록이 남아 있는 사이에 상태를 읽으면
-    // 보기 방식이 달라 상품 칸 자체가 다른 것을, 페이지가 넘어간 것으로 잘못 읽는다.
+    // 이미지형 목록이 "실제로 그려질" 때까지 기다린다. 버튼의 선택 표시는 누르자마자 바로 붙기
+    // 때문에 그걸로 판단하면 리스트형 화면을 읽게 되고, 보기 방식이 달라 목록이 바뀐 것처럼 보인다.
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-      if (await this._isImageViewShown(page)) return true;
+      if (await this._isImageListRendered(page)) return true;
       await crawlerUtil.delay(500);
     }
-    crawlerUtil.log('보기 방식을 되돌렸지만 이미지형 목록이 다시 그려지지 않았습니다.');
-    return false;
+    crawlerUtil.log('보기 방식을 되돌렸지만 이미지형 목록이 다시 그려지지 않았습니다. 그대로 더 해보겠습니다.');
+    return true;
   }
 
   /**
