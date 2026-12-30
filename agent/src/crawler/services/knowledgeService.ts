@@ -941,15 +941,24 @@ class KnowledgeService {
    * 번호는 바뀌는데 상품이 안 오는 건 화면이 아니라 통신 문제다. 네이버가 거절했는지,
    * 아예 요청을 안 보냈는지는 눈으로 봐야 알 수 있으므로 넘기는 동안만 붙였다 뗀다.
    */
-  private _watchBlockedRequests(page: Page): { report: () => Promise<string>; stop: () => void } {
+  private _watchBlockedRequests(page: Page): {
+    report: () => Promise<string>;
+    /** 상품 목록을 받아오는 통신이 거절당했으면 그 상태 코드. 아니면 null. */
+    listApiBlocked: () => number | null;
+    stop: () => void;
+  } {
     const notes: Promise<string>[] = [];
     // 봇 검사 통행증(x-wtm-ncaptcha-token)을 받아오는 쪽 통신. 성공해도 봐야 하므로 따로 모은다.
     const tokenNotes: string[] = [];
+    // 페이지 번호 버튼은 화면을 새로 받지 않고 api/search/all 에 조용히 통신을 건다.
+    // 그게 거절당하면 어떻게 눌러도 상품은 오지 않으므로, 따로 기억해 두고 바로 길을 바꾼다.
+    let listApiStatus: number | null = null;
     const short = (url: string) => url.replace(/^https?:\/\//, '').slice(0, 80);
 
     const onResponse = (res: any) => {
       if (/ncpt|ncaptcha|wtm/i.test(res.url())) tokenNotes.push(`${res.status()} ${short(res.url())}`);
       if (res.status() < 400) return;
+      if (/\/api\/search\//i.test(res.url())) listApiStatus = res.status();
       notes.push(
         (async () => {
           const headers: Record<string, string> = res.request().headers() ?? {};
@@ -980,6 +989,7 @@ class KnowledgeService {
     };
     return {
       stop,
+      listApiBlocked: () => listApiStatus,
       report: async () => {
         stop();
         const lines = await Promise.all(notes.slice(0, 5));
@@ -1033,17 +1043,21 @@ class KnowledgeService {
   }
 
   /**
-   * 주소에 페이지 번호를 직접 적어 그 탭에서 연다. 정말 마지막에만 쓴다.
+   * 주소에 페이지 번호를 직접 적어 그 탭에서 연다.
    *
-   * 원칙은 주소를 직접 치지 않는 것이다. 눌러서 들어간 흔적이 사라지면 네이버가 "쇼핑 서비스
-   * 접속이 일시적으로 제한되었습니다" 를 돌려주거나 빈 목록을 내려주기 때문이다. 다만 버튼을
-   * 아무리 눌러도 상품이 오지 않는 상황에서는 어차피 그 회차를 버리게 되므로, 버리기 전에 한 번만
-   * 해본다. 제한 화면이 돌아오면 그대로 실패로 두고 끝낸다.
+   * 원칙은 주소를 직접 치지 않는 것이다. 다만 네이버는 지금 주소가 두 갈래로 갈려 있다.
+   * 페이지 번호 버튼이 부르는 api/search/all(JSON)은 418로 막아 두고, 화면 주소인
+   * search/all(HTML)은 같은 pagingIndex 로도 그냥 열어 준다. 그래서 JSON 쪽이 막힌 게
+   * 확인되면 더 눌러 봐야 같은 벽에 부딪힐 뿐이라, 이 길로 돌아간다.
+   *
+   * 사람이 주소창에 친 것처럼 보이지 않도록, 직전 페이지를 눌러 넘어온 것처럼 referer 를 붙인다.
+   * 그래도 "쇼핑 서비스 접속이 일시적으로 제한되었습니다" 가 돌아오면 그대로 실패로 두고 끝낸다.
    */
   private async _openNextPageByUrl(page: Page, pageNumber: number, from: PageTurnState): Promise<boolean> {
+    const referer = page.url();
     let target = '';
     try {
-      const url = new URL(page.url());
+      const url = new URL(referer);
       url.searchParams.set('pagingIndex', String(pageNumber));
       if (!url.searchParams.get('pagingSize')) url.searchParams.set('pagingSize', '40');
       url.searchParams.set('viewType', 'image');
@@ -1053,25 +1067,26 @@ class KnowledgeService {
       return false;
     }
 
-    crawlerUtil.log(`[마지막 수단] 주소에 ${pageNumber}페이지를 적어 들어가 보겠습니다: ${target}`);
+    crawlerUtil.log(`주소에 ${pageNumber}페이지를 적어 들어가 보겠습니다: ${target}`);
     try {
-      await page.goto(target, { waitUntil: 'networkidle2', timeout: 1000 * 60 });
+      await page.goto(target, { waitUntil: 'networkidle2', timeout: 1000 * 60, referer });
     } catch (e: any) {
-      crawlerUtil.log(`[마지막 수단] 주소로 들어가지 못했습니다: ${e?.message ?? e}`);
+      crawlerUtil.log(`주소로 들어가지 못했습니다: ${e?.message ?? e}`);
       return false;
     }
     await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
     await crawlerUtil.waitRandom(page, 2, 3).catch(() => {});
 
     if ((await page.content().catch(() => '')).includes('일시적으로 제한')) {
-      crawlerUtil.log('[마지막 수단] 쇼핑 접속이 일시적으로 제한됐습니다. 여기서 접겠습니다.');
+      crawlerUtil.log('쇼핑 접속이 일시적으로 제한됐습니다. 여기서 접겠습니다.');
       return false;
     }
 
     const after = await this._readPageTurnState(page);
     const ok = after.list.firstIds !== '' && after.list.firstIds !== from.list.firstIds;
     crawlerUtil.log(
-      `[마지막 수단] ${ok ? '상품 목록이 새로 왔습니다.' : '그래도 그대로입니다.'} → ${await this._describePageState(page)}`,
+      `주소로 ${pageNumber}페이지에 ${ok ? '들어가 상품 목록이 새로 왔습니다.' : '들어갔지만 목록이 그대로입니다.'}` +
+        ` → ${await this._describePageState(page)}`,
     );
     return ok;
   }
@@ -1188,6 +1203,19 @@ class KnowledgeService {
 
       let turned = await attemptTurn(before);
 
+      // 버튼은 화면을 새로 받지 않고 api/search/all 에 통신을 걸어 목록만 갈아끼운다. 그 통신이
+      // 거절당했다면 누르는 방법을 바꿔 봐야 전부 같은 벽에 부딪힌다. 여기서 몇 분을 버리느니
+      // 바로 화면 주소로 들어간다. 화면 주소는 막혀 있지 않다.
+      const blockedStatus = turned ? null : blockedRequests.listApiBlocked();
+      if (blockedStatus) {
+        crawlerUtil.log(
+          `${nextPageNumber}페이지 상품을 받아오는 통신이 ${blockedStatus} 로 거절당했습니다. 더 누르지 않고 주소로 들어가겠습니다.`,
+        );
+        turned = await this._openNextPageByUrl(page, nextPageNumber, before);
+        // 주소로도 안 되면 그 통신이 열릴 때까지는 어떤 방법도 통하지 않는다. 여기서 끝낸다.
+        if (!turned) throw new Error(`${nextPageNumber}페이지 상품을 받아오는 통신이 ${blockedStatus} 로 막혀 있습니다.`);
+      }
+
       // 두 번째. 한 번 빗나갔다고 바로 포기하기에는 그냥 다시 눌러 되는 때가 적지 않다.
       if (!turned) {
         crawlerUtil.log(`${nextPageNumber}페이지로 넘어가지 못했습니다. 한 번 더 눌러보겠습니다.`);
@@ -1213,7 +1241,8 @@ class KnowledgeService {
         }
       }
 
-      // 마지막 수단: 주소에 페이지 번호를 직접 적어 그 탭에서 연다.
+      // 마지막 수단: 주소에 페이지 번호를 직접 적어 그 탭에서 연다. 통신이 418 로 막힌 게
+      // 확인된 경우에는 위에서 이미 다녀왔으므로 여기까지 오지 않는다.
       if (!turned) turned = await this._openNextPageByUrl(page, nextPageNumber, before);
 
       // 여기서 새로고침을 하던 때가 있었는데, 새로고침하면 상품 목록이 아예 빈 채로 돌아왔다.
