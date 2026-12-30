@@ -960,7 +960,60 @@ class KnowledgeService {
       await crawlerUtil.waitRandom(page, 2, 3).catch(() => {});
       await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
     }
-    return true;
+
+    // 이미지형 목록이 다시 그려질 때까지 기다린다. 리스트형 목록이 남아 있는 사이에 상태를 읽으면
+    // 보기 방식이 달라 상품 칸 자체가 다른 것을, 페이지가 넘어간 것으로 잘못 읽는다.
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      if (await this._isImageViewShown(page)) return true;
+      await crawlerUtil.delay(500);
+    }
+    crawlerUtil.log('보기 방식을 되돌렸지만 이미지형 목록이 다시 그려지지 않았습니다.');
+    return false;
+  }
+
+  /**
+   * 주소에 페이지 번호를 직접 적어 그 탭에서 연다. 정말 마지막에만 쓴다.
+   *
+   * 원칙은 주소를 직접 치지 않는 것이다. 눌러서 들어간 흔적이 사라지면 네이버가 "쇼핑 서비스
+   * 접속이 일시적으로 제한되었습니다" 를 돌려주거나 빈 목록을 내려주기 때문이다. 다만 버튼을
+   * 아무리 눌러도 상품이 오지 않는 상황에서는 어차피 그 회차를 버리게 되므로, 버리기 전에 한 번만
+   * 해본다. 제한 화면이 돌아오면 그대로 실패로 두고 끝낸다.
+   */
+  private async _openNextPageByUrl(page: Page, pageNumber: number, from: PageTurnState): Promise<boolean> {
+    let target = '';
+    try {
+      const url = new URL(page.url());
+      url.searchParams.set('pagingIndex', String(pageNumber));
+      if (!url.searchParams.get('pagingSize')) url.searchParams.set('pagingSize', '40');
+      url.searchParams.set('viewType', 'image');
+      url.hash = '';
+      target = url.toString();
+    } catch {
+      return false;
+    }
+
+    crawlerUtil.log(`[마지막 수단] 주소에 ${pageNumber}페이지를 적어 들어가 보겠습니다: ${target}`);
+    try {
+      await page.goto(target, { waitUntil: 'networkidle2', timeout: 1000 * 60 });
+    } catch (e: any) {
+      crawlerUtil.log(`[마지막 수단] 주소로 들어가지 못했습니다: ${e?.message ?? e}`);
+      return false;
+    }
+    await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
+    await crawlerUtil.waitRandom(page, 2, 3).catch(() => {});
+
+    if ((await page.content().catch(() => '')).includes('일시적으로 제한')) {
+      crawlerUtil.log('[마지막 수단] 쇼핑 접속이 일시적으로 제한됐습니다. 여기서 접겠습니다.');
+      return false;
+    }
+
+    const after = await this._readPageTurnState(page);
+    const ok = after.list.firstIds !== '' && after.list.firstIds !== from.list.firstIds;
+    crawlerUtil.log(
+      `[마지막 수단] ${ok ? '상품 목록이 새로 왔습니다.' : '그래도 그대로입니다.'} → ${await this._describePageState(page)}`,
+    );
+    return ok;
   }
 
   private async _clickNextPageInShoppingResultPage(page: Page, setting: any) {
@@ -1086,13 +1139,22 @@ class KnowledgeService {
       if (!turned && isPc && (await this._refreshByViewTypeToggle(page))) {
         const afterToggle = await this._readPageTurnState(page);
         // 보기 방식을 되돌리는 사이에 목표 페이지 상품이 그대로 실려 오기도 한다. 그러면 더 누를 것이 없다.
-        if (afterToggle.activePage === nextPageNumber && this._hasTurned(before, afterToggle)) {
+        // 상품 번호가 실제로 달라졌을 때만 넘어간 것으로 친다. 칸 수만 달라진 것은 보기 방식이
+        // 바뀌어 그렇게 보이는 것일 뿐, 같은 페이지를 다르게 그린 것일 때가 많다.
+        if (
+          afterToggle.activePage === nextPageNumber &&
+          afterToggle.list.firstIds !== '' &&
+          afterToggle.list.firstIds !== before.list.firstIds
+        ) {
           crawlerUtil.log(`보기 방식을 되돌리는 사이에 ${nextPageNumber}페이지 상품이 새로 왔습니다.`);
           turned = true;
         } else {
           turned = await attemptTurn(afterToggle);
         }
       }
+
+      // 마지막 수단: 주소에 페이지 번호를 직접 적어 그 탭에서 연다.
+      if (!turned) turned = await this._openNextPageByUrl(page, nextPageNumber, before);
 
       // 여기서 새로고침을 하던 때가 있었는데, 새로고침하면 상품 목록이 아예 빈 채로 돌아왔다.
       // 쇼핑 검색 주소를 다시 직접 요청하는 꼴이라 그렇다. 되살리지 말 것.
