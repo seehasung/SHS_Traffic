@@ -772,6 +772,17 @@ class KnowledgeService {
     return (await page.$('ul[class*=imgList_search_list] > li').catch(() => null)) !== null;
   }
 
+  /** 이미지형으로 바뀔 때까지 기다린다. 누르자마자 바뀌는 게 아니라 상품을 다시 받아와야 한다. */
+  private async _waitForImageView(page: Page, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this._isImageViewShown(page)) return true;
+      if (page.isClosed()) return false;
+      await crawlerUtil.delay(500);
+    }
+    return false;
+  }
+
   private async _isImageViewShown(page: Page): Promise<boolean> {
     if (await this._isImageListRendered(page)) return true;
     return await page
@@ -847,6 +858,13 @@ class KnowledgeService {
         }
         await button.evaluate((el: any) => el.scrollIntoView({ block: 'center' })).catch(() => {});
         await crawlerUtil.delay(500);
+        // 버튼 자리에 다른 것이 깔려 있으면 눌러도 그쪽이 먹는다. 페이지 넘기기에서 쓰던 진단을 여기도 쓴다.
+        const box = await button.boundingBox().catch(() => null);
+        if (box) {
+          const x = Math.round(box.x + box.width / 2);
+          const y = Math.round(box.y + box.height / 2);
+          crawlerUtil.log(`[진단] 이미지형 버튼 자리(${x},${y})에 깔린 요소: ${await this._describeElementAt(page, x, y)}`);
+        }
         try {
           await run(button);
         } catch (e: any) {
@@ -856,7 +874,9 @@ class KnowledgeService {
         await crawlerUtil.waitRandom(page, 2, 4).catch(() => {});
         await crawlerUtil.waitTillHTMLRendered(page).catch(() => {});
 
-        if (await this._isImageViewShown(page)) {
+        // 한 번만 보고 실패로 치면 안 된다. 누른 뒤 상품을 다시 받아오는 데 5초 넘게 걸릴 때가
+        // 있어서, 아직 안 바뀐 화면을 보고 실패로 찍은 뒤 또 누르면 오히려 꼬인다.
+        if (await this._waitForImageView(page, 10000)) {
           crawlerUtil.log(`상품 보기를 이미지형으로 바꿨습니다. (${way})`);
           return;
         }
