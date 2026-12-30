@@ -50,6 +50,8 @@ interface ListSnapshot {
   count: number;
   firstIds: string;
   lastIds: string;
+  /** 왜 그렇게 읽혔는지 알려주는 짧은 설명. 비교에는 쓰지 않고 로그에만 쓴다. */
+  note: string;
 }
 
 /** 페이지가 실제로 넘어갔는지 비교할 때 쓰는 값. */
@@ -617,39 +619,66 @@ class KnowledgeService {
   private async _readListSnapshot(page: Page): Promise<ListSnapshot> {
     return await page
       .evaluate(() => {
-        // 목록 영역을 먼저 잡는다. 못 잡으면 화면 전체에서 찾되, 머리말·추천 영역의 링크가 섞인다.
-        let scope: Element | Document | null = null;
-        for (const selector of [
-          'ul[class*=imgList_search_list]',
-          '*[class*=basicList_list_basis]',
-          '*[class*=product_list]',
-          '*[class*=productList]',
-        ]) {
-          scope = document.querySelector(selector);
-          if (scope) break;
+        // 목록에서 쓰는 칸 선택자와 같은 것을 같은 순서로 본다.
+        const cardSelectors = [
+          'ul[class*=imgList_search_list] > li',
+          '*[class*=basicList_list_basis] > div > div',
+          'div[class*=product_list_item]',
+          'div[id^=_sr_lst_]',
+          '*[class*=product_list] > li',
+          '*[class*=productList] > li',
+        ];
+        let cards: Element[] = [];
+        for (const selector of cardSelectors) {
+          cards = Array.from(document.querySelectorAll(selector));
+          if (cards.length > 0) break;
         }
-        scope = scope || document;
 
-        // 보기 방식을 바꾸면 상품 칸의 생김새와 클래스가 통째로 달라진다. 칸을 세는 대신 상품
-        // 주소에서 번호만 뽑으면, 리스트형이든 이미지형이든 같은 페이지는 같은 번호 목록이 나온다.
-        // 광고는 끼었다 빠졌다 하므로 반드시 빼고 본다. 그러지 않으면 같은 페이지인데도 달라 보인다.
         const ids: string[] = [];
-        const seen = new Set<string>();
-        for (const link of Array.from(scope.querySelectorAll('a[href]'))) {
-          const href = link.getAttribute('href') || '';
-          if (/adcr/i.test(href)) continue;
-          if (link.closest('[class*=adProduct],[class*=ad_product],[class*=adItem]')) continue;
-          const found =
-            href.match(/\/catalog\/(\d+)/) || href.match(/\/products\/(\d+)/) || href.match(/[?&]nvMid=(\d+)/);
-          if (!found) continue;
-          const id = found[1];
-          if (seen.has(id)) continue;
-          seen.add(id);
-          ids.push(id);
+        let ads = 0;
+        let byLink = 0;
+        for (const card of cards) {
+          const links = Array.from(card.querySelectorAll('a[href]'));
+          // 광고는 끼었다 빠졌다 해서, 같은 페이지인데도 목록이 달라 보이게 만든다. 반드시 뺀다.
+          // 칸에 붙는 표시는 보기 방식마다 다르지만, 광고 링크가 adcr 로 나가는 것은 어디서나 같다.
+          const isAd =
+            /adProduct|ad_product|adItem/i.test(String(card.className || '')) ||
+            links.some((a) => /adcr/i.test(a.getAttribute('href') || ''));
+          if (isAd) {
+            ads++;
+            continue;
+          }
+
+          // 상품번호가 가장 좋다. 보기 방식을 바꿔도 같은 페이지면 같은 번호가 나오기 때문이다.
+          // 번호가 실린 링크가 없는 화면도 있어서, 그때만 칸의 글자를 쓴다.
+          let id = '';
+          for (const a of links) {
+            const href = a.getAttribute('href') || '';
+            const found =
+              href.match(/\/catalog\/(\d+)/) || href.match(/\/products\/(\d+)/) || href.match(/[?&]nvMid=(\d+)/);
+            if (found) {
+              id = found[1];
+              byLink++;
+              break;
+            }
+          }
+          if (!id) {
+            id =
+              card.querySelector('a[data-shp-contents-id]')?.getAttribute('data-shp-contents-id') ||
+              card.id ||
+              ((card as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+          }
+          if (!id || String(id).startsWith('nad-')) continue;
+          ids.push(String(id));
         }
-        return { count: ids.length, firstIds: ids.slice(0, 3).join('|'), lastIds: ids.slice(-3).join('|') };
+        return {
+          count: ids.length,
+          firstIds: ids.slice(0, 3).join('|'),
+          lastIds: ids.slice(-3).join('|'),
+          note: `칸 ${cards.length}개, 광고 ${ads}개, 번호로 읽은 것 ${byLink}개`,
+        };
       })
-      .catch(() => ({ count: 0, firstIds: '', lastIds: '' }));
+      .catch(() => ({ count: 0, firstIds: '', lastIds: '', note: '목록을 읽지 못했습니다' }));
   }
 
   /**
@@ -707,7 +736,8 @@ class KnowledgeService {
     const state = await this._readPageTurnState(page);
     return (
       `주소쪽 페이지=${state.pagingIndex ?? '없음'}, 화면쪽 페이지=${state.activePage ?? '못읽음'}, ` +
-      `상품 ${state.list.count}개, 맨앞=${state.list.firstIds || '없음'}, 맨뒤=${state.list.lastIds || '없음'}`
+      `상품 ${state.list.count}개, 맨앞=${state.list.firstIds || '없음'}, 맨뒤=${state.list.lastIds || '없음'}` +
+      (state.list.note ? ` (${state.list.note})` : '')
     );
   }
 
